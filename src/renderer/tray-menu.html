@@ -350,6 +350,16 @@
   .pattern-footer button { min-height:24px; border:1px solid var(--brand); border-radius:5px; background:#fff; color:var(--brand); cursor:pointer; font-size:10px; }
   .pattern-status { min-height:14px; color:var(--sub); font-size:11px; }
   .foot { font-size: 11px; color: var(--sub); text-align: center; padding: 6px 0 2px; }
+  /* 设置面板「完成」出口（2026-11-30）：命令项点完即走，设置面板需连续调整，
+     统一在这里给一个明确的关闭按钮，让「何时关窗」可预期。行内渲染不触发 resize。 */
+  .done-bar { display: flex; justify-content: flex-end; padding: 6px 7px 2px; }
+  .done-btn {
+    min-height: 26px; padding: 0 12px; border: 1px solid var(--brand);
+    border-radius: 6px; background: var(--brand); color: #fff;
+    font-size: 11px; font-weight: 500; cursor: pointer;
+  }
+  .done-btn:hover { filter: brightness(.94); }
+  .done-btn:disabled { opacity: .5; cursor: default; }
 
   /* ===== 2026-11-27 小M：弹出/关闭过渡动画 =====
      只动 opacity/transform，不影响 scrollWidth/Height（measure 口径不变）；
@@ -712,6 +722,24 @@
   }
 
   // 构建一条滑块区块（可拖 + 固定点位可点，即时写回主进程）
+  // 设置面板统一「完成」出口（2026-11-30）：命令项点完即关，设置面板保持打开以便
+  // 连续调整；调完点这里关闭。按钮点击仅调 requestClose()，不触发 measure()，
+  // 保持固定窗口物理尺寸（防闪策略不变）。stopPropagation 防止冒泡到折叠 summary。
+  function makeDoneButton() {
+    const bar = document.createElement('div');
+    bar.className = 'done-bar';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'done-btn';
+    btn.textContent = '完成';
+    btn.addEventListener('click', function (e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      requestClose();
+    });
+    bar.appendChild(btn);
+    return bar;
+  }
+
   function makeSlider(kind, label) {
     const box = document.createElement('div');
     box.className = 'slider-box';
@@ -1037,10 +1065,20 @@
     }
   });
 
-  function footEl() {
+  // 设置类节点：点选后保持浮窗打开以便连续调整，靠底部「完成」统一关窗。
+  function nodesHaveSettings(nodes) {
+    return (nodes || []).some(function (n) {
+      return n && (n.type === 'slider' || n.type === 'theme' || n.type === 'background-pattern');
+    });
+  }
+  function footEl(showDone) {
     const f = document.createElement('div');
     f.className = 'foot';
-    f.textContent = 'Esc 关闭 · 设置自动保存';
+    if (showDone) {
+      f.appendChild(makeDoneButton());
+    } else {
+      f.textContent = 'Esc 关闭 · 设置自动保存';
+    }
     return f;
   }
 
