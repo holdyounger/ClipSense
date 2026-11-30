@@ -249,8 +249,46 @@
   .stop:hover { border-color: var(--brand-soft); color: var(--brand); }
   .stop.active { border-color: var(--brand); background: var(--brand); color: #fff; font-weight: 700; }
 
+  /* 界面层面板折叠（2026-11-30）：主题色/背景图案两块默认收起，标题行显示状态摘要。
+     与 auto-details 同构；收起后不再撑满整屏，避免用户为找一个开关滚动全列表。 */
+  .panel-fold { border-top: 1px solid var(--line); }
+  .panel-fold:first-child { border-top: 0; }
+  .panel-fold > summary {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    min-height: 30px; padding: 6px 7px; cursor: pointer; list-style: none;
+    font-size: 11px; font-weight: 500;
+  }
+  .panel-fold > summary::-webkit-details-marker { display: none; }
+  .panel-fold > summary:hover { color: var(--brand); }
+  .panel-fold .fold-state { font-size: 10px; font-weight: 400; color: var(--sub); }
+  /* 2026-11-30 卡片式设置页（方案 C）：界面层按「显示与语言 / 外观 / 数据」分三组，
+     每组独立浅底卡片 + 组名。只改展示结构，菜单动作/折叠/IPC 全部沿用既有链路。 */
+  .menu-group-card {
+    background: rgba(0, 0, 0, .025); border: 1px solid var(--line);
+    border-radius: 9px; padding: 3px 4px 5px; margin-bottom: 8px;
+  }
+  .menu-group-title {
+    padding: 5px 7px 2px; font-size: 10px; font-weight: 500;
+    letter-spacing: .02em; color: var(--sub);
+  }
+  .menu-group-card .item { min-height: 30px; }
+  .menu-group-card > .panel-fold:first-of-type { border-top: 0; }
+  .fold-meta { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .fold-preview {
+    width: 10px; height: 10px; flex: 0 0 10px; border-radius: 3px;
+    border: .5px solid rgba(0, 0, 0, .12); background: var(--brand);
+  }
+  .fold-preview.pattern { background: var(--brand-soft); }
+  .fold-chev {
+    width: 5px; height: 5px; flex: 0 0 5px; border-right: 1px solid var(--sub);
+    border-bottom: 1px solid var(--sub); transform: rotate(45deg);
+  }
+  .panel-fold[open] .fold-chev { transform: rotate(225deg); }
+  /* 折叠摘要已显示标题+色值，展开后不再重复一遍 .s-head，避免同屏两组「主题色」。 */
+  .panel-fold[data-fold="theme"] > .theme-box > .s-head { display: none; }
+
   /* 主题色选择器（2026-11-19）：预定义色板 + RGB 输入 + 原生取色器 */
-  .theme-box { padding: 8px 7px 10px; }
+  .theme-box { padding: 8px 7px 10px; display: flex; flex-direction: column; }
   .theme-hex { font-variant-numeric: tabular-nums; margin-left: 8px; }
   .theme-preview { display: grid; grid-template-columns: 30px 30px minmax(0, 1fr); align-items: center; gap: 7px; margin: 2px 0 9px; }
   .theme-swatch {
@@ -823,6 +861,59 @@
     return null;
   }
   function hexOf(color) { return normalizeHex(color) || DEFAULT_THEME; }
+
+  // 界面层大面板折叠（2026-11-30）：主题色/背景图案默认收起，标题行显示状态摘要。
+  // 不改两个 picker 自身（大量测试直接调 makeThemePicker/makeBackgroundPatternPicker 并断言其
+  // 子元素），只在 renderNode 返回前套一层 details —— 对 picker 内部零侵入。
+  const PATTERN_LABELS = {
+    none: '清爽', dots: '轻点缀', grid: '结构感',
+    stripes: '斜纹', rings: '圆环', waves: '波纹',
+  };
+  function foldStateText(kind) {
+    if (kind === 'theme') {
+      const color = themeColor ? hexOf(themeColor) : '默认';
+      return color + (autoConfig.enabled ? ' · 定时中' : '');
+    }
+    return PATTERN_LABELS[backgroundPatternState.patternId] || '清爽';
+  }
+  // 当前已挂载的折叠面板状态刷新器（重绘时清空重建）；主题色/图案/定时变更时同步标题。
+  let foldSyncers = [];
+  function makeFold(kind, title, inner) {
+    const box = document.createElement('details');
+    box.className = 'panel-fold';
+    box.setAttribute('data-fold', kind);
+    const sum = document.createElement('summary');
+    sum.className = 'fold-summary';
+    const nameEl = document.createElement('span');
+    nameEl.textContent = title;
+    // 右侧统一放「色块/图案预览 + 状态 + 展开箭头」，和卡片式普通行的 › 对齐。
+    // nameEl 必须保持 summary 首子节点：既有测试按 children[0] 定位标题。
+    const metaEl = document.createElement('span');
+    metaEl.className = 'fold-meta';
+    const previewEl = document.createElement('span');
+    previewEl.className = 'fold-preview' + (kind === 'pattern' ? ' pattern' : '');
+    const stateEl = document.createElement('span');
+    stateEl.className = 'fold-state';
+    stateEl.textContent = foldStateText(kind);
+    const chevEl = document.createElement('span');
+    chevEl.className = 'fold-chev';
+    metaEl.appendChild(previewEl);
+    metaEl.appendChild(stateEl);
+    metaEl.appendChild(chevEl);
+    sum.appendChild(nameEl);
+    sum.appendChild(metaEl);
+    // 默认收起：不设 open。用户点标题展开，收起态仍能从摘要看到当前值。
+    box.appendChild(sum);
+    box.appendChild(inner);
+    foldSyncers.push(function () {
+      stateEl.textContent = foldStateText(kind);
+      if (kind === 'theme') previewEl.style.background = themeColor ? hexOf(themeColor) : DEFAULT_THEME;
+    });
+    syncFoldStates();
+    return box;
+  }
+  function syncFoldStates() { foldSyncers.forEach(function (f) { f(); }); }
+
   function themeVars(color) {
     const hex = hexOf(color);
     const rgb = [1, 3, 5].map(function (i) { return parseInt(hex.slice(i, i + 2), 16); });
@@ -865,6 +956,204 @@
         sample.style.backgroundSize = getComputedStyle(p).backgroundSize;
       }
     }
+    syncFoldStates(); // 主题色折叠标题的状态摘要跟随换肤
+  }
+
+  // ===== 定时换色控件（2026-11-30）=====
+  // 并入主题色面板顶部、默认展开。所有配置改动走 theme:auto:set IPC；
+  // 主进程净化后广播 theme:auto:changed，多开的浮窗一起同步。
+  function autoPatch(patch) {
+    autoConfig = Object.assign({}, autoConfig, patch);
+    autoNextAt = autoConfig.enabled ? Date.now() + autoConfig.intervalSec * 1000 : null;
+    if (autoSyncUI) autoSyncUI(); // 本地即时反馈，不等主进程回广播
+    ipcRenderer.send('theme:auto:set', patch);
+    // 不触发 measure()：浮窗物理高度已固定（2026-11-30 闪烁根治），
+    // 面板展开后的溢出由 .tm-view 内部滚动消化，避免可见态多余的 resize IPC。
+  }
+
+  function autoStatusText() {
+    if (!autoConfig.enabled) return '未开启';
+    const secs = autoNextAt ? Math.max(0, Math.ceil((autoNextAt - Date.now()) / 1000)) : autoConfig.intervalSec;
+    return '下次 ' + secs + ' 秒后切换';
+  }
+  function updateAutoStatus() {
+    const el = document.querySelector('.auto-status');
+    if (el) el.textContent = autoStatusText();
+  }
+
+  function applyAutoPayload(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (payload.config && typeof payload.config === 'object') {
+      autoConfig = Object.assign({}, AUTO_DEFAULT, payload.config);
+      if (!Array.isArray(autoConfig.colors)) autoConfig.colors = [];
+    }
+    if (Array.isArray(payload.schemes) && payload.schemes.length) autoSchemes = payload.schemes;
+    if (Array.isArray(payload.intervals) && payload.intervals.length) autoIntervals = payload.intervals;
+    autoNextAt = typeof payload.nextAt === 'number' ? payload.nextAt
+      : (autoConfig.enabled ? Date.now() + autoConfig.intervalSec * 1000 : null);
+    if (autoSyncUI) autoSyncUI();
+    else updateAutoStatus();
+    syncFoldStates(); // 主题色折叠标题的「定时中」标记跟随开关
+  }
+
+  function makeThemeAutoPanel() {
+    const box = document.createElement('details');
+    box.className = 'auto-details';
+    // 默认展开：用户反馈「没看到定时开关按钮」——收起态只有一行标题，
+    // 且主题面板本身要滚动才能到底，收起等于不可见。
+    box.open = true;
+    box.innerHTML =
+      '<summary class="auto-summary"><span>定时换色</span><span class="auto-summary-state"></span></summary>' +
+      '<div class="auto-body">' +
+      '<div class="auto-row"><label class="auto-switch"><input type="checkbox" class="auto-enabled"> 开启自动切换</label>' +
+      '<button class="auto-next" title="立即按当前方案换一个色">立即换一个</button></div>' +
+      '<div class="auto-grid">' +
+      '<label>间隔<span class="select-fallback" data-fallback="interval"><select class="auto-interval"></select><button type="button" class="select-fallback-trigger" tabindex="-1"></button><span class="select-fallback-menu" role="listbox"></span></span></label>' +
+      '<label>自定义秒数<input type="number" class="auto-custom" min="10" max="86400"></label>' +
+      '</div>' +
+      '<div class="auto-row auto-mode-row">' +
+      '<label><input type="radio" name="cs-auto-mode" class="auto-mode-list" value="list"> 色表轮换</label>' +
+      '<label><input type="radio" name="cs-auto-mode" class="auto-mode-random" value="random"> 随机色</label>' +
+      '</div>' +
+      '<div class="auto-list">' +
+      '<div class="auto-row"><label>色表来源<span class="select-fallback" data-fallback="source"><select class="auto-source">' +
+      '<option value="builtin">内置方案</option><option value="custom">我的色表</option>' +
+      '</select><button type="button" class="select-fallback-trigger" tabindex="-1"></button><span class="select-fallback-menu" role="listbox"></span></span></label></div>' +
+      '<div class="auto-builtin"><span class="select-fallback" data-fallback="scheme"><select class="auto-scheme"></select><button type="button" class="select-fallback-trigger" tabindex="-1"></button><span class="select-fallback-menu" role="listbox"></span></span><div class="auto-scheme-preview"></div></div>' +
+      '<div class="auto-custom-list">' +
+      '<div class="auto-custom-swatches"></div>' +
+      '<div class="auto-custom-add"><input type="color" class="auto-add-color" value="#6c5ce7">' +
+      '<button class="auto-add-btn">加入色表</button><button class="auto-add-current">加入当前色</button></div>' +
+      '</div></div>' +
+      '<div class="auto-status"></div>' +
+      '</div>';
+
+    const enabledEl = box.querySelector('.auto-enabled');
+    const intervalEl = box.querySelector('.auto-interval');
+    const customEl = box.querySelector('.auto-custom');
+    const modeListEl = box.querySelector('.auto-mode-list');
+    const modeRandomEl = box.querySelector('.auto-mode-random');
+    const sourceEl = box.querySelector('.auto-source');
+    const schemeEl = box.querySelector('.auto-scheme');
+    const schemePreviewEl = box.querySelector('.auto-scheme-preview');
+    const swatchesEl = box.querySelector('.auto-custom-swatches');
+    const addColorEl = box.querySelector('.auto-add-color');
+    const listEl = box.querySelector('.auto-list');
+    const builtinEl = box.querySelector('.auto-builtin');
+    const customListEl = box.querySelector('.auto-custom-list');
+    const summaryStateEl = box.querySelector('.auto-summary-state');
+    const statusEl = box.querySelector('.auto-status');
+
+    // 不在这里做容器级 stopPropagation：会连带吞掉同层菜单项的点击。
+    // 各输入控件自身按既有主题选择器的写法按需 stopPropagation 即可。
+
+    intervalEl.innerHTML = autoIntervals.map(function (i) {
+      return '<option value="' + i.seconds + '">' + i.label + '</option>';
+    }).join('') + '<option value="custom">自定义…</option>';
+    schemeEl.innerHTML = autoSchemes.map(function (s) {
+      return '<option value="' + s.id + '">' + s.name + '</option>';
+    }).join('');
+    // 原生 select 只保留值语义；三个可见控件走页内下拉（透明浮窗原生 popup 不弹）
+    box._selectFallbacks = [
+      installSelectFallback(intervalEl, box.querySelector('[data-fallback="interval"]')),
+      installSelectFallback(sourceEl, box.querySelector('[data-fallback="source"]')),
+      installSelectFallback(schemeEl, box.querySelector('[data-fallback="scheme"]')),
+    ].filter(Boolean);
+
+    function clampSec(v) {
+      const n = Math.round(Number(v));
+      if (!isFinite(n)) return 60;
+      return Math.max(10, Math.min(86400, n));
+    }
+    function renderSchemePreview() {
+      schemePreviewEl.innerHTML = '';
+      const scheme = autoSchemes.filter(function (s) { return s.id === autoConfig.schemeId; })[0];
+      if (!scheme) return;
+      scheme.colors.forEach(function (hex) {
+        const i = document.createElement('i');
+        i.style.background = hex;
+        schemePreviewEl.appendChild(i);
+      });
+    }
+    function renderCustomSwatches() {
+      swatchesEl.innerHTML = '';
+      autoConfig.colors.forEach(function (hex) {
+        const b = document.createElement('button');
+        b.className = 'auto-color'; b.dataset.hex = hex;
+        b.title = hex + '（点击从色表移除）';
+        b.textContent = '● ×'; b.style.color = hex;
+        b.addEventListener('click', function (e) {
+          if (e && e.stopPropagation) e.stopPropagation();
+          autoPatch({ colors: autoConfig.colors.filter(function (c) { return c !== hex; }) });
+        });
+        swatchesEl.appendChild(b);
+      });
+    }
+    function addColor(hex) {
+      const normalized = normalizeHex(hex);
+      if (!normalized || autoConfig.colors.length >= 24) return;
+      if (autoConfig.colors.indexOf(normalized) >= 0) return;
+      autoPatch({ colors: autoConfig.colors.concat([normalized]), source: 'custom' });
+    }
+    function syncAutoUI() {
+      enabledEl.checked = autoConfig.enabled;
+      const isPreset = autoIntervals.some(function (i) { return i.seconds === autoConfig.intervalSec; });
+      intervalEl.value = isPreset ? String(autoConfig.intervalSec) : 'custom';
+      customEl.value = String(autoConfig.intervalSec);
+      customEl.style.display = isPreset ? 'none' : '';
+      modeListEl.checked = autoConfig.mode === 'list';
+      modeRandomEl.checked = autoConfig.mode === 'random';
+      sourceEl.value = autoConfig.source;
+      schemeEl.value = autoConfig.schemeId;
+      refreshSelectFallbacks(box);
+      listEl.style.display = autoConfig.mode === 'list' ? '' : 'none';
+      builtinEl.style.display = autoConfig.source === 'builtin' ? '' : 'none';
+      customListEl.style.display = autoConfig.source === 'custom' ? '' : 'none';
+      summaryStateEl.textContent = !autoConfig.enabled ? '未开启'
+        : (autoConfig.mode === 'random' ? '随机色 · 已开启' : '色表 · 已开启');
+      renderSchemePreview();
+      renderCustomSwatches();
+      statusEl.textContent = autoStatusText(); // 面板未挂载时 document 查询为空，这里先自洽
+      updateAutoStatus();
+    }
+
+    enabledEl.addEventListener('change', function () { autoPatch({ enabled: !!enabledEl.checked }); });
+    intervalEl.addEventListener('change', function () {
+      const v = intervalEl.value;
+      if (v === 'custom') { customEl.style.display = ''; autoPatch({ intervalSec: clampSec(customEl.value) }); }
+      else autoPatch({ intervalSec: clampSec(v) });
+    });
+    customEl.addEventListener('change', function () { autoPatch({ intervalSec: clampSec(customEl.value) }); });
+    modeListEl.addEventListener('change', function () { if (modeListEl.checked) autoPatch({ mode: 'list' }); });
+    modeRandomEl.addEventListener('change', function () { if (modeRandomEl.checked) autoPatch({ mode: 'random' }); });
+    sourceEl.addEventListener('change', function () {
+      const patch = { source: sourceEl.value };
+      // 首次切到自定义表时用当前主题色起头，用户不必先手动加色
+      if (sourceEl.value === 'custom' && !autoConfig.colors.length) {
+        patch.colors = [normalizeHex(themeColor) || '#6c5ce7'];
+      }
+      autoPatch(patch);
+    });
+    schemeEl.addEventListener('change', function () { autoPatch({ schemeId: schemeEl.value, source: 'builtin' }); });
+    box.querySelector('.auto-add-btn').addEventListener('click', function () { addColor(addColorEl.value); });
+    box.querySelector('.auto-add-current').addEventListener('click', function () {
+      addColor(normalizeHex(themeColor) || '#6c5ce7');
+    });
+    box.querySelector('.auto-next').addEventListener('click', function () {
+      ipcRenderer.send('theme:auto:next');
+      autoNextAt = Date.now() + autoConfig.intervalSec * 1000;
+      updateAutoStatus();
+    });
+    autoSyncUI = syncAutoUI;
+    syncAutoUI();
+    // 仅真实渲染环境启动秒级倒计时；node:test / vm 沙箱没有 window 或禁用了
+    // setInterval（见闪烁红灯测试），捕获异常后降级为「不显示倒计时」，不影响换色本体。
+    try {
+      if (!autoCountdownId && typeof window !== 'undefined' && window.setInterval) {
+        autoCountdownId = window.setInterval(updateAutoStatus, 1000);
+      }
+    } catch (_) { autoCountdownId = null; }
+    return box;
   }
 
   // 构建主题色选择器（预定义色板一点即换 + RGB 三通道精确输入 + 原生取色器）
@@ -1263,7 +1552,43 @@
     view.style.overflow = '';
   }
 
+  // 界面层卡片式分组（方案 C，2026-11-30）：只包一层展示容器，renderNode 产物与
+  // 事件绑定完全不变；未识别项兜底平铺，保证将来主进程加项不会丢。
+  const WINDOW_CARD_GROUPS = [
+    { title: '显示与语言', labels: ['语言 / Language', '隐藏模式', '自动隐藏倒计时'] },
+    { title: '外观', types: ['theme', 'background-pattern'] },
+    { title: '数据', labels: ['历史上限', '自动打标签'] },
+  ];
+  function appendWindowCards(target, nodes) {
+    const buckets = WINDOW_CARD_GROUPS.map(function () { return []; });
+    const rest = [];
+    (nodes || []).forEach(function (n) {
+      let idx = -1;
+      for (let i = 0; i < WINDOW_CARD_GROUPS.length; i++) {
+        const g = WINDOW_CARD_GROUPS[i];
+        const byType = g.types && g.types.indexOf(n.type) >= 0;
+        const byLabel = g.labels && g.labels.indexOf(n.label) >= 0;
+        if (byType || byLabel) { idx = i; break; }
+      }
+      if (idx < 0) rest.push(n); else buckets[idx].push(n);
+    });
+    buckets.forEach(function (list, i) {
+      if (!list.length) return;
+      const card = document.createElement('section');
+      card.className = 'menu-group-card';
+      const title = document.createElement('div');
+      title.className = 'menu-group-title';
+      title.textContent = WINDOW_CARD_GROUPS[i].title;
+      card.appendChild(title);
+      list.forEach(function (n) { card.appendChild(renderNode(n)); });
+      target.appendChild(card);
+    });
+    rest.forEach(function (n) { target.appendChild(renderNode(n)); });
+  }
+
   function select(key, pin) {
+    // 切到任何常规层都退出下钻态（submenu 分支自身保留）
+    if (key !== '__submenu__') submenuNode = null;
     if (pin) pinnedKey = key;
     // 11-30 小M「子窗口切换生硬，没有过渡动画」根因：
     //   ① innerHTML='' 让旧内容瞬间消失，只有入场没有出场 → 硬切感
@@ -1365,9 +1690,11 @@
     box.className = 'background-pattern-picker';
     box.setAttribute('aria-label', '背景图案设置');
     box.innerHTML = '<div class="pattern-preset-grid" role="radiogroup" aria-label="选择背景图案"></div>' +
-      '<div class="pattern-controls"><label>密度<select class="pattern-density"><option value="sparse">疏</option><option value="normal">标准</option><option value="dense">密</option></select></label>' +
-      '<label>强度<select class="pattern-strength"><option value="low">弱</option><option value="medium">标准</option><option value="noticeable">明显</option></select></label>' +
-      '<label>图案颜色<select class="pattern-color-mode"><option value="follow-accent">跟随主题色</option><option value="neutral">中性色</option></select></label></div>' +
+      '<div class="pattern-controls">' +
+      '<label>密度<span class="select-fallback" data-fallback="density"><select class="pattern-density"><option value="sparse">疏</option><option value="normal">标准</option><option value="dense">密</option></select><button type="button" class="select-fallback-trigger" tabindex="-1"></button><span class="select-fallback-menu" role="listbox"></span></span></label>' +
+      '<label>强度<span class="select-fallback" data-fallback="strength"><select class="pattern-strength"><option value="low">弱</option><option value="medium">标准</option><option value="noticeable">明显</option></select><button type="button" class="select-fallback-trigger" tabindex="-1"></button><span class="select-fallback-menu" role="listbox"></span></span></label>' +
+      '<label>图案颜色<span class="select-fallback" data-fallback="color-mode"><select class="pattern-color-mode"><option value="follow-accent">跟随主题色</option><option value="neutral">中性色</option></select><button type="button" class="select-fallback-trigger" tabindex="-1"></button><span class="select-fallback-menu" role="listbox"></span></span></label>' +
+      '</div>' +
       '<div class="pattern-preview-sample" aria-hidden="true"><i></i><i></i><i></i></div>' +
       '<div class="pattern-footer"><button class="pattern-reset">恢复默认</button><span class="pattern-status" aria-live="polite"></span></div>';
     const grid = box.querySelector('.pattern-preset-grid');
@@ -1376,6 +1703,12 @@
     const colorMode = box.querySelector('.pattern-color-mode');
     const status = box.querySelector('.pattern-status');
     const sample = box.querySelector('.pattern-preview-sample');
+    // 三个原生 select 只承载值/change 语义，可见交互走页内下拉（透明浮窗原生 popup 不弹）
+    box._selectFallbacks = [
+      installSelectFallback(density, box.querySelector('[data-fallback="density"]')),
+      installSelectFallback(strength, box.querySelector('[data-fallback="strength"]')),
+      installSelectFallback(colorMode, box.querySelector('[data-fallback="color-mode"]')),
+    ].filter(Boolean);
     const ids = [
       ['none', '清爽'], ['dots', '轻点缀'], ['grid', '结构感'],
       ['stripes', '斜纹'], ['rings', '圆环'], ['waves', '波纹'],
@@ -1400,6 +1733,7 @@
       else strength.disabled = false;
       const limited = ['grid', 'stripes', 'rings', 'waves'].includes(current.patternId);
       Array.from(strength.options).forEach(function (o) { if (o.value === 'noticeable') o.disabled = limited; });
+      refreshSelectFallbacks(box); // 触发器文案/禁用态跟随原生 select 同步
       const selectedPreview = grid.querySelector('[aria-checked="true"] .pattern-preview');
       if (selectedPreview && sample) {
         sample.dataset.pattern = current.patternId;
@@ -1420,7 +1754,12 @@
       if (p.patternId === 'none') { p.density = 'sparse'; p.strength = 'low'; }
       return p;
     }
-    function save() { current = normalizePattern(current); backgroundPatternState = Object.assign({}, current); ipcRenderer.send('background-pattern:set', current); }
+    function save() {
+      current = normalizePattern(current);
+      backgroundPatternState = Object.assign({}, current);
+      ipcRenderer.send('background-pattern:set', current);
+      syncFoldStates(); // 背景图案折叠标题的图案名摘要即时更新
+    }
     density.addEventListener('change', function () { current.density = density.value; save(); render(); });
     strength.addEventListener('change', function () { current.strength = strength.value; save(); render(); });
     colorMode.addEventListener('change', function () { current.colorMode = colorMode.value; save(); render(); });
@@ -1504,7 +1843,7 @@
       return makeSlider(node.kind, node.label === '固定透明度…' ? '固定窗口透明度' : '穿透透明度');
     }
     if (node.type === 'theme') {
-      return makeThemePicker();
+      return makeFold('theme', '主题色', makeThemePicker());
     }
     const row = document.createElement('div');
     row.className = 'item' + (node.checked ? ' checked' : ''); // 主题色适配：选中行浅底（固定窗口等 checkbox）
@@ -1633,9 +1972,10 @@
   ipcRenderer.on('background-pattern:changed', function (_e, value) {
     backgroundPatternState = value && typeof value === 'object' ? value : { patternId: 'none', density: 'sparse', strength: 'low', colorMode: 'follow-accent' };
     if (backgroundPatternPickerCurrent) backgroundPatternPickerCurrent.apply(backgroundPatternState);
+    syncFoldStates();
   });
   ipcRenderer.invoke('background-pattern:get').then(function (value) {
-    if (value && typeof value === 'object') backgroundPatternState = value;
+    if (value && typeof value === 'object') { backgroundPatternState = value; syncFoldStates(); }
   }).catch(function () {});
 
   // 其他窗口改色 / 主进程广播：本浮窗同步换肤 + 更新选择器状态
