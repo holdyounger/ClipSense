@@ -2217,12 +2217,13 @@ window.__clipSenseBarHover = function (on) {
     // Alt+V 唤出（V = clipboard 语义）
     const ok = globalShortcut.register('Alt+V', () => {
       if (this.edgeDetector) {
-        this.edgeDetector.toggle();
+        // focus=true：显式唤出语义——焦点由 EdgeDetector 在 show 之后消费。
+        // 旧版此处 toggle() 后立即 mainWindow.focus()，此时窗口尚隐藏（弹出链异步），
+        // focus 是空操作 → 面板出现后不持焦点：首次点击被系统激活吞掉
+        //（双击退化成单击 → 「双击输入失灵」）、Ctrl+F 也不可直接用。
+        this.edgeDetector.toggle(true);
         if (this.edgeDetector.isWindowVisible) {
           this.pushHistory();
-          // 2026-09-10 焦点模型回切：显式唤出（Alt+V）后面板持键盘焦点——
-          // Ctrl+F/打字立即可用；双击粘贴由 PasteBridge 原子恢复目标前台。
-          if (this.mainWindow && !this.mainWindow.isDestroyed()) this.mainWindow.focus();
           // 快捷键弹出可能覆盖鼠标当前位置：重置触发条抑制/悬停状态，
           // 否则弹出位置恰在鼠标覆盖区域时按钮点不动（18:21 实验证实的卡死机制）
           this.edgeDetector.resetMouseStateAfterShortcutShow();
@@ -2556,12 +2557,13 @@ window.__clipSenseBarHover = function (on) {
     // 粘贴时前台已不是目标窗口。改为先粘贴后收面板：粘贴时前台未变，
     // restored=same 直接发键，无竞争窗口。
     ipcMain.handle('simulate-input', async (event, id) => {
+      console.log(`[Spike] simulate-input ENTER id=${id} panelVisible=${this.edgeDetector?.isWindowVisible} panelFocused=${this.mainWindow?.isFocused?.() ?? '?'}`);
       const item = this.monitor.getHistory().find(h => h.id === id);
-      if (!item) return { ok: false, error: '未找到该条目' };
+      if (!item) { console.warn(`[Spike] simulate-input: item not found id=${id}`); return { ok: false, error: '未找到该条目' }; }
 
       // Ctrl+V 没有“指定历史条目”的参数；选中 item 必须先成为系统剪贴板内容。
       const copied = this.monitor.copyToClipboard(item);
-      if (!copied) return { ok: false, error: '写入系统剪贴板失败' };
+      if (!copied) { console.warn(`[Spike] simulate-input: copyToClipboard failed id=${id}`); return { ok: false, error: '写入系统剪贴板失败' }; }
 
       // macOS：面板持焦时先让出焦点——系统把前台归还给上一个应用，⌘V 才会落到目标。
       // blur 后仍持焦（极少数场景）则 hide 兜底，保证注入不回到面板自身。
@@ -2585,6 +2587,15 @@ window.__clipSenseBarHover = function (on) {
       // 双 0 兑底（2026-11-11 守护用例锁定）：唤出时前台=桌面/任务栏且 tracked 过期/为 0
       // → Z 序下探面板正下方压着的顶层窗口（Ditto 同款），命中回写 tracked 供同显示周期复用
       let restoreHwnd = fgNow > 0 ? fgNow : trackedHwnd;
+      // 死句柄校验（2026-11-26 双击失灵修复）：tracked 记录的目标应用关闭/重建后
+      // 句柄失效，旧版直接送 pasteTo → target-window-closed 且不再尝试回退，
+      // 双击表现为「一直失灵直到重新唤出面板」。失效即清空，交给下方 Z 序下探。
+      if (restoreHwnd && this.pasteBridge && !this.pasteBridge.isAlive(restoreHwnd)) {
+        console.log(`[Spike] paste target dead(hwnd=${restoreHwnd}) → z-fallback`);
+        _modDiag(`[Paste] target dead hwnd=${restoreHwnd} → z-fallback`);
+        if (this.focusTracker) this.focusTracker.clear();
+        restoreHwnd = 0;
+      }
       if (!restoreHwnd && this.mainWindow && !this.mainWindow.isDestroyed() && this.pasteBridge) {
         try {
           const hb = this.mainWindow.getNativeWindowHandle();
@@ -2607,12 +2618,13 @@ window.__clipSenseBarHover = function (on) {
 
       // ① 先粘贴（面板 NOACTIVATE 不抢焦点，目标窗口仍在前台）
       // 初始化顺序保证调用时已创建（早调用与 .js 同点 TypeError）；! 为类型收窄
-      let result = this.pasteBridge!.pasteTo(restoreHwnd);
+      let result = await this.pasteBridge!.pasteTo(restoreHwnd);
       // CopyQ 同款降级：Ctrl+V 被吞（RDP/远程桌面等场景）时尝试 Shift+Insert。
       if (!result.ok && restoreHwnd && process.platform !== 'darwin'
-        && result.error !== 'restore-denied' && result.error !== 'modifiers-held') {
+        && result.error !== 'restore-denied' && result.error !== 'modifiers-held'
+        && result.error !== 'busy') {
         console.warn(`[Spike] Ctrl+V 失败(${result.error || 'unknown'})，降级 Shift+Insert 重试`);
-        result = this.pasteBridge!.pasteTo(restoreHwnd, { key: 'shift-insert' });
+        result = await this.pasteBridge!.pasteTo(restoreHwnd, { key: 'shift-insert' });
       }
 
       // ② 双击不收面板（用户决策 2026-09-02）：保留面板支持连续操作；

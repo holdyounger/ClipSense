@@ -224,6 +224,8 @@ interface PasteToOptions {
 class PasteBridge {
   /** 惰性绑定：首次 pasteTo/captureForeground 时 require koffi + load user32 */
   private _ready = false;
+  /** pasteTo 在途标记（异步等待后的并发守卫，见 pasteTo 头部说明） */
+  private _pasting = false;
 
   constructor() {
     // 惰性绑定：首次 pasteTo/captureForeground 时 require koffi + load user32
@@ -410,7 +412,7 @@ class PasteBridge {
    * 此时注入的 Ctrl+V 会被用户按着的 Alt 等污染成 Ctrl+Alt+V。
    * @returns true=已全部松开；false=超时仍有按住（放弃注入更安全）
    */
-  private _waitForModifiersReleased(): boolean {
+  private async _waitForModifiersReleased(): Promise<boolean> {
     if (IS_MAC) return this._waitMacModifiersReleased();
     const start = Date.now();
     while (Date.now() - start < MODIFIER_WAIT_MS) {
@@ -424,29 +426,39 @@ class PasteBridge {
         if (state & 0x8000) { any = true; break; }
       }
       if (!any) return true;
-      // 忙等间隔：用 Atomics.wait 不可行（主线程），短 Sleep 模拟
-      this._sleep(15);
+      // 2026-11-26：15ms 轮询改真异步——旧版同步自旋最长 1500ms 冻结主进程，
+      // 期间全局热键/双击 IPC/弹出链定时器全部停摆（体感＝热键与双击都失灵）。
+      await this._sleepAsync(15);
     }
     return false;
   }
 
-  /** 主线程内短休眠（同步，仅用于修饰键等待；忙等轮询用 GetTickCount） */
+  /** 主线程内短休眠（同步，仅用于毫秒级焦点验证；长等待走 _sleepAsync） */
   private _sleep(ms: number): void {
     const end = Date.now() + ms;
     while (Date.now() < end) { /* 自旋：spike 可接受，产品化可换 MsgWaitForMultipleObjects */ }
   }
 
+  /** 异步等待（让出事件循环：修饰键等待期间主进程仍可处理热键/IPC/定时器） */
+  private _sleepAsync(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
   /**
-   * 恢复焦点 + 注入粘贴键，一次同步原子调用
+   * 恢复焦点 + 注入粘贴键，一次原子调用（异步：修饰键等待不阻塞主进程）
    * @param hwnd 目标窗口句柄（focusTracker 记录）
    * @param opts.key 缺省 ctrl-v
    */
-  pasteTo(hwnd: number, opts: PasteToOptions = {}): PasteToResult {
-    if (IS_MAC) return this._pasteMac(opts);
-    if (!IS_WIN) {
-      return { ok: false, error: 'non-win32' };
-    }
+  async pasteTo(hwnd: number, opts: PasteToOptions = {}): Promise<PasteToResult> {
+    // 并发守卫（2026-11-26）：修饰键等待异步化后，连续双击可能重叠（旧版由
+    // 同步阻塞天然串行）。重叠注入会互踩焦点与键序，宁可拒绝后一次。
+    if (this._pasting) return { ok: false, error: 'busy' };
+    this._pasting = true;
     try {
+      if (IS_MAC) return await this._pasteMac(opts);
+      if (!IS_WIN) {
+        return { ok: false, error: 'non-win32' };
+      }
       this._ensure();
       if (!_user32 || !_kernel32) return { ok: false, error: 'not-bound' };
 
@@ -475,6 +487,17 @@ class PasteBridge {
           console.log(`[PasteBridge] pasteTo 拒绝: 目标 hwnd=${hwnd} 是自身进程窗口`);
           return { ok: false, error: 'target-is-self' };
         }
+      }
+
+      // --- 修饰键等待（CopyQ 模型，防 Alt+V 手指残留污染） ---
+      // 2026-11-26 顺序与实现调整：等待提到焦点恢复之前并异步化。
+      // ① 旧版在 SetForegroundWindow 之后同步忙等最长 1500ms，期间 Electron
+      //    主进程被完全冻结：全局热键回调、双击 IPC、弹出链定时器全部停摆
+      //    （实机体感＝「Alt+V 按了没反应」「双击粘贴失灵」）；
+      // ② 等待期间不应先把目标窗口抢到前台。
+      if (!(await this._waitForModifiersReleased())) {
+        console.log('[PasteBridge] 修饰键 1500ms 内未松开，放弃注入');
+        return { ok: false, restored: 'none', error: 'modifiers-held' };
       }
 
       // R5：前台锁定超时临时清零，用完恢复（Ditto 同款：读旧值→置 0→finally 恢复）
@@ -546,12 +569,6 @@ class PasteBridge {
         // OS 前台已切换但内部 webview 焦点还在回置，立即注入的键会被吞
         //（2026-10-29 VSCode 双击无内容取证修复）。'same' 路径无切换，不加延迟。
         if (restored !== 'same') this._sleep(35);
-        // --- 修饰键等待（CopyQ 模型，防 Alt+V 手指残留污染） ---
-        const modsReleased = this._waitForModifiersReleased();
-        if (!modsReleased) {
-          console.log('[PasteBridge] 修饰键 1500ms 内未松开，放弃注入');
-          return { ok: false, restored, error: 'modifiers-held' };
-        }
 
         // --- SendInput 一次 4 条 INPUT（CopyQ 同款） ---
         const chord = opts.key === 'shift-insert'
@@ -569,6 +586,8 @@ class PasteBridge {
       }
     } catch (err) {
       return { ok: false, error: (err as Error).message };
+    } finally {
+      this._pasting = false;
     }
   }
 
@@ -590,12 +609,12 @@ class PasteBridge {
    * macOS 粘贴：调用方已让面板失焦（blur/hide），向当前前台应用投递 ⌘V。
    * 目标窗口的「身份」由系统焦点归还保证，不依赖窗口句柄。
    */
-  private _pasteMac(opts: PasteToOptions): PasteToResult {
+  private async _pasteMac(opts: PasteToOptions): Promise<PasteToResult> {
     try {
       this._ensure();
       if (!_mac) return { ok: false, error: 'not-bound' };
       if (!_mac.AXIsProcessTrusted()) return { ok: false, error: 'accessibility-required' };
-      if (!this._waitMacModifiersReleased()) {
+      if (!(await this._waitMacModifiersReleased())) {
         console.log('[PasteBridge] macOS 修饰键 1500ms 内未松开，放弃注入');
         return { ok: false, error: 'modifiers-held' };
       }
@@ -625,14 +644,14 @@ class PasteBridge {
   }
 
   /** macOS：轮询 CGEventSourceFlagsState，等待所有修饰键松开（防 ⌥ 唤出后键位污染） */
-  private _waitMacModifiersReleased(): boolean {
+  private async _waitMacModifiersReleased(): Promise<boolean> {
     const start = Date.now();
     const mask = CG_FLAG_COMMAND | CG_FLAG_SHIFT | CG_FLAG_CONTROL | CG_FLAG_ALTERNATE;
     while (Date.now() - start < MODIFIER_WAIT_MS) {
       if (!_mac) return true;
       const flags = _mac.CGEventSourceFlagsState(CG_SOURCE_STATE_COMBINED);
       if ((flags & mask) === 0) return true;
-      this._sleep(15);
+      await this._sleepAsync(15); // 异步等待：不冻结主进程（2026-11-26）
     }
     return false;
   }

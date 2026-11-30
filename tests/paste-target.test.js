@@ -69,3 +69,34 @@ test('paste-target: 焦点恢复日志仍保留（归因链不退化）', () => 
   const bridge = readSrc('src/main/paste-bridge.ts');
   assert.ok(bridge.includes("restored="), 'pasteTo restored 归因日志保留');
 });
+
+// ==================== 双击输入失灵（2026-11-26 性能/体验优化） ====================
+// 实机日志高频两类失败：
+//  - target-window-closed(hwnd=...)：tracked 目标应用关闭后句柄失效，旧版直接送
+//    pasteTo 失败且不再回退 → 双击「一直失灵直到重新唤出面板」；
+//  - 修饰键等待同步自旋最长 1500ms 冻结主进程（热键/双击 IPC 全部停摆）。
+
+test('paste-target: tracked 死句柄必须校验存活并回退 Z 序下探', () => {
+  const src = readSrc('src/main/index.ts');
+  const m = src.match(/ipcMain\.handle\('simulate-input'[\s\S]*?\n    \}\);/);
+  assert.ok(m, 'simulate-input handler 可定位');
+  const body = m[0];
+  assert.ok(body.includes('isAlive'), '目标句柄必须做存活校验');
+  assert.ok(
+    /if \(restoreHwnd && this\.pasteBridge && !this\.pasteBridge\.isAlive\(restoreHwnd\)\)/.test(body),
+    '失效句柄必须清空并交给 Z 序兜底'
+  );
+  assert.ok(/await this\.pasteBridge!\.pasteTo\(/.test(body), 'pasteTo 已异步化，必须 await');
+});
+
+test('paste-bridge: 修饰键等待异步化（不阻塞主线程/全局热键）', () => {
+  const bridge = readSrc('src/main/paste-bridge.ts');
+  assert.ok(/async pasteTo\(hwnd: number, opts: PasteToOptions = \{\}\): Promise<PasteToResult>/.test(bridge),
+    'pasteTo 必须 async（避免长等待冻结主进程）');
+  assert.ok(/async _waitForModifiersReleased\(\): Promise<boolean>/.test(bridge),
+    'Windows 修饰键等待必须异步');
+  assert.ok(/async _waitMacModifiersReleased\(\): Promise<boolean>/.test(bridge),
+    'macOS 修饰键等待必须异步');
+  assert.ok(/if \(!\(await this\._waitForModifiersReleased\(\)\)\)/.test(bridge),
+    'pasteTo 必须 await 修饰键等待');
+});

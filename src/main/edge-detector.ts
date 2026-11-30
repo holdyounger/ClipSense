@@ -53,7 +53,11 @@ interface EdgeMainWindow {
   isMinimized: () => boolean;
   restore: () => void;
   hide: () => void;
+  show: () => void;
   showInactive: () => void;
+  focus: () => void;
+  isFocused: () => boolean;
+  setAlwaysOnTop: (flag: boolean, level?: string) => void;
   setBounds: (bounds: EdgeRect) => void;
   setMinimumSize: (minWidth: number, minHeight: number) => void;
   setIgnoreMouseEvents: (ignore: boolean, opts?: { forward?: boolean }) => void;
@@ -163,6 +167,12 @@ class EdgeDetector {
   /** 隐藏模式（2026-10-13 桌宠 P0）：pet/hidden 停用贴边热区唤出；轮询恒运行
    * （Alt 穿透探针 tick、面板可见期自动隐藏、透明度同步都依赖这条 100ms 心跳） */
   _mode: 'edge' | 'pet' | 'hidden' = 'edge';
+  /** 显式唤出（Alt+V）意图：在途弹出链在 show 完成后消费一次。
+   *  旧版在 toggle() 返回后立即 focus()——此时窗口仍是隐藏态，focus 为空操作，
+   *  面板出现后不持焦点，首次点击被系统激活吞掉（双击退化为单击）、Ctrl+F 不可用。 */
+  _focusAfterShow: boolean = false;
+  /** 本轮弹出链的滑入方向（toggle 在 prepare 冻结期兜底显示时复用） */
+  _showEdge: 'left' | 'right' = 'right';
   /** 修饰键（Alt）全局键态探针（index.ts 注入 koffi GetAsyncKeyState；null=未注入，功能禁用） */
   _modProbe: (() => boolean) | null;
   /** 穿透链路取证日志句柄（index.ts 注入，落盘 userData；null=不落盘） */
@@ -239,6 +249,8 @@ class EdgeDetector {
     this._modProbe = null;
     this._modDiag = null;
     this._modPass = createModifierPassthrough();
+    this._focusAfterShow = false;
+    this._showEdge = 'right';
   }
 
   /**
@@ -481,7 +493,11 @@ class EdgeDetector {
       // Alt 时焦点在他处，渲染层 keydown/keyup 不可达（paste-bridge 同坑已证）。
       // 100ms 轮询 + 状态机 2 拍防抖；确认边沿才动 setIgnoreMouseEvents。
       // 桌宠模式下面板隐藏（isWindowVisible=false）时探针仍需 tick：驱动舞台穿透
-      if (this._modProbe && (this.isWindowVisible || this._mode === 'pet') && !this._isHiding) {
+      // 2026-11-26（小M）：探针只在「光标确实在面板内」时推进——鼠标在别的应用上
+      // 按 Alt（Alt+Tab/应用快捷键）不应让面板降透明或点击穿透；光标移出面板即
+      // 强制解除，避免按住 Alt 移到面板外后残留半透明/穿透态。桌宠模式保持原语义。
+      const modAllowed = this.isWindowVisible ? isOverPanel : this._mode === 'pet';
+      if (this._modProbe && modAllowed && !this._isHiding) {
         const { active, changed } = this._modPass.tick({ isDown: this._modProbe });
         if (changed) {
           if (this._modDiag) this._modDiag(`[S3] 状态机确认边沿 → active=${active}`);
@@ -518,6 +534,23 @@ class EdgeDetector {
             try { this._onModifierEdge(active); } catch (_) { /* 回调异常不阻断 */ }
           }
         }
+      } else if (this._modPass.isActive()) {
+        // 光标不在面板内（或面板正在收起）：立即撤销已生效的穿透/降透明，
+        // 不等用户松开 Alt——面板外的 Alt 操作与面板无关。
+        this._modPass.reset();
+        try {
+          this.mainWindow.setIgnoreMouseEvents(false);
+          if (this._modDiag) this._modDiag('[S4] 光标离开面板 → 强制 setIgnoreMouseEvents(false)');
+        } catch (_) { /* 销毁竞态静默 */ }
+        if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+          try { this.mainWindow.webContents.send('modifier-passthrough', false); } catch (_) { /* 销毁竞态 */ }
+        }
+        this._appliedOpacity = null; // 强制重推：穿透档位可能恰与目标档位相同（去重会吞掉恢复）
+        this._syncWindowOpacity();
+        if (this._onModifierEdge) {
+          try { this._onModifierEdge(false); } catch (_) { /* 回调异常不阻断 */ }
+        }
+        console.log('[EdgeDetector] Alt 穿透 关闭（光标已离开面板）');
       }
     } catch (err) {
       console.error(`[EdgeDetector] 检测错误: ${(err as Error).message}`);
@@ -531,7 +564,14 @@ class EdgeDetector {
       // 自愈对账（2026-10-29 单击失效修复）：标记可见但窗口实际隐藏 =
       // 有外部 hide()（如切桌宠模式）绕过了本模块——复位标记继续弹出
       if (!this.mainWindow.isVisible()) this.isWindowVisible = false;
-      else return;
+      else {
+        // 已可见时消费挂起的显式唤出意图（不重播动画，仅补焦点）
+        if (this._focusAfterShow) {
+          this._focusAfterShow = false;
+          try { this.mainWindow.focus(); } catch (_) { /* 销毁竞态 */ }
+        }
+        return;
+      }
     }
 
     // 同步置可见标记：原先在异步 prepare 回调里才置 true，
@@ -612,6 +652,7 @@ class EdgeDetector {
     });
 
     const edge = this._hiddenAtPos ? this._hiddenEdge : this._getNearestEdgeForPoint(targetX, display!);
+    this._showEdge = edge;
 
     // 方案 B：窗口一次定位到目标位置，滑入/淡入全部由渲染进程 CSS transform 完成。
     // 不再逐帧 setPosition/setOpacity（原生窗口动画在 Windows 上每帧重绘会闪烁）。
@@ -690,7 +731,18 @@ class EdgeDetector {
     if (gen !== this._showGeneration) return; // 已被 stop()/新一轮弹出取代
     this._showTransitionGen = gen; // 过渡已启动：迟到确认/超时兜底不得重入
     console.log('[Perf] summon prepare→show ' + (performance.now() - __showT0).toFixed(1) + 'ms');
-    this.mainWindow.showInactive();
+    if (this._focusAfterShow) {
+      // 显式唤出（Alt+V）：show() 激活 + focus() 让窗口真正持有键盘焦点。
+      // 焦点必须在 show 之后取——旧版在 toggle() 返回时（窗口仍隐藏）调用 focus()
+      // 是空操作，面板出现后不持焦点：首次点击被系统激活吞掉（双击变单击）。
+      this._focusAfterShow = false;
+      this.mainWindow.show();
+      this.mainWindow.focus();
+      const focusedAfter = this.mainWindow.isFocused?.() ?? false;
+      console.log(`[Edge] 显式唤出 focus 结果: isFocused=${focusedAfter} showTime=${(performance.now() - __showT0).toFixed(0)}ms`);
+    } else {
+      this.mainWindow.showInactive();
+    }
     this._appliedOpacity = null; // 滑出期间透明度残值作废，按当前状态重设（首帧即正确）
     this._syncWindowOpacity();
     this._lastIsOverPanel = false;
@@ -899,6 +951,7 @@ class EdgeDetector {
     // 递增代际：作废所有还在飞行的 prepare 确认/rAF 链回调，
     // 防止 stop() 之后旧回调重新立锁或触发 'in'。
     this._showGeneration++;
+    this._focusAfterShow = false; // 在途弹出被作废：显式唤出意图一并丢弃
     if (this._showAnimationId) {
       clearTimeout(this._showAnimationId);
       this._showAnimationId = null;
@@ -1088,6 +1141,13 @@ class EdgeDetector {
       this._cancelHideAnimation();
       if (this.mainWindow && !this.mainWindow.isDestroyed()) {
         if (!this.mainWindow.isVisible()) this.mainWindow.showInactive();
+        // 幂等确认 alwaysOnTop：固定语义 = 永久顶在最前。Windows 上启动时已升到
+        // screen-saver 级别（HWND_TOPMOST + WS_EX_TOOLWINDOW），这里再调一次能
+        // 触发 SetWindowPos(HWND_TOPMOST) 重新入带——即使面板之前被其他窗口挤走
+        // 也立即拉到最顶（Experience 409102 同款根因：置顶请求带 SWP_NOZORDER
+        // 或后续被 HWND_NOTOPMOST 撤销 → 固定不生效）。
+        const pinnedLevel: string = process.platform === 'win32' ? 'screen-saver' : 'floating';
+        try { this.mainWindow.setAlwaysOnTop(true, pinnedLevel as never); } catch (_) { /* 降级忽略 */ }
         // CSS 动画方案下恢复显示：通知渲染进程取消滑出动画。
         this.mainWindow.webContents.executeJavaScript(
           `window.__clipSenseSlide && window.__clipSenseSlide('in','${this._hiddenEdge || 'right'}')`
@@ -1096,6 +1156,9 @@ class EdgeDetector {
       console.log('[EdgeDetector] 已固定');
       return;
     }
+
+    // 取消固定：不动 alwaysOnTop 级别——面板无论固定与否都是置顶设计，
+    // 取消固定只影响"自动隐藏"语义，不应该让面板被其他窗口盖住。
 
     // 与 KeySense 一致：取消固定后，如果鼠标已离开面板，立即重新进入隐藏流程。
     if (this.isWindowVisible && !this._lastIsOverPanel) {
@@ -1114,16 +1177,28 @@ class EdgeDetector {
     console.log(`[EdgeDetector] 记录拖拽位置: (${x}, ${y})`);
   }
 
-  toggle(): void {
-    // 过渡锁：弹出/隐藏动画未结束时忽略 toggle，防止快速连按导致动画互踩。
-    // 尤其是隐藏动画中再触发 hide，会把屏幕外退出坐标记入 _hiddenAtPos，
-    // 导致下次唤出位置错乱（窗口跑到屏幕外无法显示）。
-    if (this._isHiding || this._showAnimationId) {
-      console.log('[EdgeDetector] toggle 忽略：上一次过渡动画尚未结束');
+  toggle(focusOnShow = false): void {
+    // 隐藏动画中再次触发 = 重新唤出（旧行为直接丢弃 → Alt+V 体感为「按了没反应」）。
+    // forceShow 会走 _cancelHideAnimation 取消滑出并重走弹出链，状态自洽。
+    if (this._isHiding) {
+      this.forceShow(null, focusOnShow);
+      return;
+    }
+    if (this._showAnimationId) {
+      // 弹出链在途：窗口终将出现，重复触发不再重播动画（防互踩）。
+      if (focusOnShow) this._focusAfterShow = true;
+      // prepare/rAF 冻结期（过渡尚未启动）用户再按一次 = 认定「没弹出」：
+      // 立即走无动画兜底显示，不让热键在 900ms 兜底前空转。
+      if (this.isWindowVisible && this._showTransitionGen !== this._showGeneration) {
+        this._showAfterPrepare(this._showGeneration, false, this._showEdge);
+        console.log('[EdgeDetector] toggle：弹出链在途 → 立即兜底显示');
+      } else {
+        console.log('[EdgeDetector] toggle 忽略：上一次过渡动画尚未结束');
+      }
       return;
     }
     if (this.isWindowVisible) this.forceHide();
-    else this.forceShow();
+    else this.forceShow(null, focusOnShow);
   }
 
   /**
@@ -1157,16 +1232,18 @@ class EdgeDetector {
     if (this._showAnimationId && this._showAnimationId !== 'pending') clearTimeout(this._showAnimationId);
     this._showAnimationId = null;
     this._showGeneration++; // 作废在途 prepare/show 链
+    this._focusAfterShow = false;
     this._isHiding = false;
     this.isWindowVisible = false;
   }
-  forceShow(display: EdgeDisplay | null = null): void {
+  forceShow(display: EdgeDisplay | null = null, focusOnShow = false): void {
     this._cancelHideAnimation();
     if (!display) {
       const point = screen.getCursorScreenPoint();
       display = screen.getDisplayNearestPoint(point);
     }
     this._cancelHideTimer();
+    this._focusAfterShow = focusOnShow;
     this._showWindow(display);
   }
 

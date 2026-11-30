@@ -108,13 +108,16 @@ function makeShowChainStub() {
   const calls = [];
   const win = {
     isDestroyed: () => false,
+    isVisible: () => true,
     isMinimized: () => false,
     restore: () => calls.push('restore'),
     setMinimumSize: () => {},
     setIgnoreMouseEvents: () => {},
     setBounds: () => {},
     getBounds: () => ({ x: 100, y: 100, width: 340, height: 550 }),
+    show: () => calls.push('show'),
     showInactive: () => calls.push('showInactive'),
+    focus: () => calls.push('focus'),
     hide: () => {},
     webContents: {
       send: () => {},
@@ -156,5 +159,158 @@ describe('prepare 硬超时：渲染层确认冻结时弹出链必须有界兜�
     det.forceHide(); // 用户显式收起：代际递增后兜底不得再 show
     await new Promise((r) => setTimeout(r, 160));
     assert.ok(!calls.includes('showInactive'), 'forceHide 后在途兜底必须作废');
+  });
+});
+
+// ==================== Alt+V 唤出可靠性（2026-11-26 性能/体验优化） ====================
+// 实机症状：① Alt+V 经常「按了没反应」；② 唤出后双击条目失灵。
+// 根因链：
+//  - toggle() 在 hide 动画期 / prepare 冻结期静默 return，热键空转；
+//  - Alt+V 回调在 toggle() 后立即 focus()，此刻窗口仍隐藏 → focus 空操作，
+//    面板出现后不持焦点，首次点击被系统激活吞掉（双击退化为单击）。
+
+describe('Alt+V 唤出可靠性（2026-11-26）', () => {
+  test('显式唤出：show 后再 focus（隐藏态 focus 是空操作）', async () => {
+    const { win, calls } = makeShowChainStub();
+    win.webContents.executeJavaScript = () => Promise.resolve('paint-ready');
+    const det = new EdgeDetector(win, null);
+    det.toggle(true); // index.ts 的 Alt+V 入口
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(calls.includes('show'), '显式唤出必须 show()（真激活）');
+    assert.ok(calls.includes('focus'), 'show 之后必须 focus()');
+    assert.ok(calls.indexOf('show') < calls.indexOf('focus'), '焦点必须在 show 之后取');
+    assert.ok(!calls.includes('showInactive'), '显式唤出不走 showInactive');
+    det._cancelShowAnimation();
+  });
+
+  test('隐藏动画中再次按下：取消滑出并回弹（不再丢弃）', () => {
+    const { win } = makeShowChainStub();
+    const execs = [];
+    win.webContents.executeJavaScript = (code) => {
+      execs.push(String(code));
+      return Promise.resolve('paint-ready');
+    };
+    const det = new EdgeDetector(win, null);
+    det.isWindowVisible = true;
+    det._isHiding = true;
+    det.toggle();
+    assert.strictEqual(det._isHiding, false, '隐藏动画必须被取消');
+    assert.strictEqual(det.isWindowVisible, true);
+    assert.ok(execs.some((c) => c.includes("'in'")), '必须回放 slide in 取消滑出');
+  });
+
+  test('prepare 冻结期再按一次：立即兜底显示，不空等到 900ms', async () => {
+    const { win, calls } = makeShowChainStub(); // executeJavaScript 永不 resolve
+    const det = new EdgeDetector(win, null);
+    det.prepareFallbackMs = 5000; // 确保硬超时不会先到（证明是 hotkey 触发的兜底）
+    det.toggle(true);
+    assert.strictEqual(det._showAnimationId, 'pending', '前置：prepare 在途');
+    det.toggle(true); // 用户认为「没弹出」再按一次
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(calls.includes('show'), '重复按键必须立即兜底显示（不等 prepare 超时）');
+    det._cancelShowAnimation();
+  });
+
+  test('非显式唤出（桌宠/托盘）仍走 showInactive，不抢焦点', async () => {
+    const { win, calls } = makeShowChainStub();
+    win.webContents.executeJavaScript = () => Promise.resolve('paint-ready');
+    const det = new EdgeDetector(win, null);
+    det.forceShow();
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(calls.includes('showInactive'));
+    assert.ok(!calls.includes('focus'), '自动唤出不抢焦点');
+    det._cancelShowAnimation();
+  });
+});
+
+// ==================== Alt 穿透仅在面板内响应（2026-11-26） ====================
+// 实机症状：鼠标在别的应用上按 Alt（Alt+Tab / 应用快捷键），面板仍降透明/点击穿透。
+// 规则：光标不在面板内时探针不推进；已生效的穿透在光标移出瞬间立即解除。
+
+describe('Alt 穿透仅响应面板内（2026-11-26）', () => {
+  const PANEL = { x: 100, y: 100, width: 340, height: 550 };
+  const origCursor = screenStub.getCursorScreenPoint;
+
+  function makeModStub() {
+    const ignoreCalls = [];
+    return {
+      ignoreCalls,
+      win: {
+        isDestroyed: () => false,
+        isVisible: () => true,
+        isMinimized: () => false,
+        getBounds: () => ({ ...PANEL }),
+        setIgnoreMouseEvents: (v) => ignoreCalls.push(v),
+        setMinimumSize: () => {},
+        setBounds: () => {},
+        show: () => {},
+        showInactive: () => {},
+        focus: () => {},
+        hide: () => {},
+        webContents: {
+          send: () => {},
+          executeJavaScript: () => Promise.resolve(0),
+          sendInputEvent: () => {},
+        },
+      },
+    };
+  }
+
+  function cleanup(det) {
+    if (det._mouseLeaveDebounceId) {
+      clearTimeout(det._mouseLeaveDebounceId);
+      det._mouseLeaveDebounceId = null;
+    }
+    det._cancelHideTimer();
+    screenStub.getCursorScreenPoint = origCursor;
+  }
+
+  test('光标在面板外按住 Alt：不触发穿透/降透明', () => {
+    const { win, ignoreCalls } = makeModStub();
+    const det = new EdgeDetector(win, null);
+    try {
+      screenStub.getCursorScreenPoint = () => ({ x: 0, y: 0 }); // 面板外
+      det.isWindowVisible = true;
+      det.setModifierProbe(() => true);
+      det._checkMousePosition();
+      det._checkMousePosition();
+      det._checkMousePosition();
+      assert.strictEqual(det._modPass.isActive(), false, '面板外不得确认穿透');
+      assert.ok(!ignoreCalls.includes(true), '面板外不得 setIgnoreMouseEvents(true)');
+    } finally { cleanup(det); }
+  });
+
+  test('光标在面板内按住 Alt 开启穿透；移出面板立即解除', () => {
+    const { win, ignoreCalls } = makeModStub();
+    const det = new EdgeDetector(win, null);
+    try {
+      screenStub.getCursorScreenPoint = () => ({ x: 200, y: 200 }); // 面板内
+      det.isWindowVisible = true;
+      det.setModifierProbe(() => true);
+      det._checkMousePosition();
+      det._checkMousePosition(); // 2 拍防抖确认
+      assert.strictEqual(det._modPass.isActive(), true, '面板内按住 Alt 应开启穿透');
+      assert.strictEqual(ignoreCalls[ignoreCalls.length - 1], true);
+
+      screenStub.getCursorScreenPoint = () => ({ x: 0, y: 0 }); // 按住 Alt 移到面板外
+      det._checkMousePosition();
+      assert.strictEqual(det._modPass.isActive(), false, '移出面板必须立即解除穿透');
+      assert.strictEqual(ignoreCalls[ignoreCalls.length - 1], false);
+    } finally { cleanup(det); }
+  });
+
+  test('面板隐藏（贴边模式）：探针不推进', () => {
+    const { win, ignoreCalls } = makeModStub();
+    const det = new EdgeDetector(win, null);
+    try {
+      screenStub.getCursorScreenPoint = () => ({ x: 200, y: 200 });
+      det.isWindowVisible = false;
+      det.setMode('edge');
+      det.setModifierProbe(() => true);
+      det._checkMousePosition();
+      det._checkMousePosition();
+      assert.strictEqual(det._modPass.isActive(), false);
+      assert.ok(!ignoreCalls.includes(true));
+    } finally { cleanup(det); }
   });
 });
