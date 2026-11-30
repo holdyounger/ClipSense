@@ -1,0 +1,1089 @@
+<!doctype html>
+<!-- tray-menu-ux-demos.html — 托盘菜单一二级交互形式 demo 集（2026-11-27）
+     供小M 选型：一个文件内 5 种二级交互形式完整可交互对比（A 同级展开 / B 手风琴 /
+     C 双栏悬停切换 / D 分段控件 / E 快捷宫格），浏览器直接打开，无外部依赖。
+     设计语言完整复刻 src/renderer/tray-menu.html：卡片 rgba(250,250,252,.97) + 主题色渐变描边、
+     radius 12、Segoe UI/微软雅黑、12.5px 行、15px 勾选方框、14px/1.5 线性 SVG 图标、
+     默认主题 #6c5ce7、内嵌透明度滑块（20–100%，30–100% 档位）。
+     数据为真实菜单内容（显示/隐藏、固定窗口、透明度双滑块、窗口与界面 7 项、桌宠 3 项、
+     系统 5 项、退出）；三级子菜单（语言/隐藏模式等）就地展开为 radio 子选项，聚焦一二级形态。
+     纯静态：不接主进程；拖「固定窗口透明度」滑块会实时改变 demo 卡片透明度，
+     换主题色 / 背景图案即时作用于所在 demo 台面。只新增本文件，不改 src/tests/dist。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ClipSense 托盘菜单 · 二级交互形式 Demo 集</title>
+<style>
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin:0; background:#f2f2f7; color:#1c1c1e;
+    font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+  button { font-family: inherit; margin:0; }
+  section { scroll-margin-top:70px; }
+
+  /* ===== 页面骨架 ===== */
+  .page-head { padding:30px 24px 14px; max-width:980px; margin:0 auto; }
+  .page-head h1 { margin:0 0 6px; font-size:20px; font-weight:600; letter-spacing:.2px; }
+  .page-head .sub { margin:0; font-size:13px; color:#6e6e73; line-height:1.75; }
+  .page-head .sub b { color:#1c1c1e; font-weight:600; }
+
+  .topnav { position:sticky; top:0; z-index:50; background:rgba(242,242,247,.86);
+    backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px);
+    border-bottom:1px solid rgba(0,0,0,.06); padding:10px 24px;
+    display:flex; gap:8px; flex-wrap:wrap; max-width:980px; margin:0 auto; }
+  .topnav a { padding:5px 13px; border-radius:999px; font-size:12.5px; color:#1c1c1e;
+    background:#fff; border:1px solid rgba(0,0,0,.08); text-decoration:none; transition:all .15s ease; }
+  .topnav a:hover { color:#6c5ce7; border-color:#6c5ce7; }
+
+  section.demo, section.ov { max-width:980px; margin:26px auto; padding:0 24px; }
+  .demo-head { display:flex; align-items:flex-start; gap:12px; margin-bottom:14px; }
+  .badge-letter { flex:0 0 30px; width:30px; height:30px; border-radius:9px; background:#6c5ce7;
+    color:#fff; display:inline-flex; align-items:center; justify-content:center;
+    font-size:14px; font-weight:700; }
+  .demo-head h2 { margin:0; font-size:15.5px; font-weight:600; }
+  .demo-head .desc { margin:3px 0 0; font-size:12.5px; color:#6e6e73; line-height:1.65; }
+
+  .verdict { margin-top:12px; background:#fff; border:1px solid rgba(0,0,0,.06); border-radius:10px;
+    padding:10px 14px; font-size:12.5px; line-height:1.75; }
+  .verdict .v-line { display:flex; gap:8px; align-items:flex-start; }
+  .verdict .v-line + .v-line { margin-top:3px; }
+  .v-tag { flex:0 0 auto; font-size:11px; font-weight:700; padding:1px 8px; border-radius:999px; margin-top:2px; }
+  .v-pro { background:rgba(34,160,107,.12); color:#17754f; }
+  .v-con { background:rgba(239,68,68,.09); color:#b3423e; }
+  .dim { color:#6c5ce7; font-weight:600; }
+
+  .ov-card { background:#fff; border:1px solid rgba(0,0,0,.06); border-radius:12px; padding:16px 18px; }
+  .ov-card h2 { margin:0 0 4px; font-size:15.5px; }
+  .ov-note { font-size:12px; color:#6e6e73; margin:0 0 10px; line-height:1.6; }
+  table.score { width:100%; border-collapse:collapse; font-size:12.5px; }
+  table.score th, table.score td { padding:8px 10px; border-bottom:1px solid rgba(0,0,0,.06); text-align:center; }
+  table.score th:first-child, table.score td:first-child { text-align:left; }
+  table.score th { font-size:12px; color:#6e6e73; font-weight:600; }
+  table.score td { font-variant-numeric:tabular-nums; }
+  table.score tr.rec { background:rgba(108,92,231,.07); }
+  table.score tr.rec td:first-child { font-weight:600; }
+  .rec-pill { display:inline-block; margin-left:6px; font-size:10.5px; color:#fff; background:#6c5ce7;
+    border-radius:999px; padding:1px 8px; font-weight:600; vertical-align:1px; }
+  .score-total { font-weight:700; color:#6c5ce7; }
+  .ov-foot { margin:10px 0 0; font-size:12px; color:#6e6e73; line-height:1.7; }
+
+  footer.page-foot { max-width:980px; margin:0 auto; padding:26px 24px 46px;
+    font-size:12px; color:#6e6e73; line-height:1.9; }
+  footer.page-foot code { background:rgba(0,0,0,.05); padding:1px 6px; border-radius:5px; }
+
+  /* ===== demo 台面（模拟桌面 + 任务栏；每台面独立主题变量，互不串色） ===== */
+  .stage { position:relative; border-radius:14px; overflow:hidden; padding:26px 36px 64px;
+    display:flex; justify-content:flex-end; align-items:flex-end; min-height:520px;
+    background:radial-gradient(900px 420px at 72% 10%, #2e2e40, #191922 58%, #121218);
+    --brand:#6c5ce7; --brand-soft:#a29bfe; --accent-soft:rgba(108,92,231,.2);
+    --hover:rgba(108,92,231,.09); --line:rgba(0,0,0,.07); --pattern-color:rgba(162,155,254,.24);
+    --ink:#1c1c1e; --sub:#6e6e73; }
+  #stage-b { min-height:700px; }
+  #stage-c { min-height:600px; }
+  #stage-e { min-height:470px; }
+  /* D 台面固定高度：卡片最高层（界面层 card max-height 640）+ stage 上下 padding
+     26+64 = 730 > 默认 520，flex-end 锚点会随内容增长下移 → 段条底边漂移
+    （2026-11-28 小M）。给足固定高度后卡片任何层都不撚 stage、不被裁顶，
+     底边锚点恒定，各层向上生长（与实装「底边贴托盘」一致）。 */
+  #stage-d { height:730px; }
+  .taskbar { position:absolute; left:0; right:0; bottom:0; height:36px;
+    background:rgba(14,14,20,.92); border-top:1px solid rgba(255,255,255,.06);
+    display:flex; align-items:center; justify-content:flex-end; gap:10px; padding:0 14px; }
+  .tb-tray { display:flex; align-items:center; gap:9px; color:#b9b9c2; font-size:11px; }
+  .tb-ico { width:17px; height:17px; border-radius:5px; background:var(--brand);
+    display:inline-flex; align-items:center; justify-content:center; color:#fff; }
+  .tb-ico svg { width:11px; height:11px; }
+  .stage-toast { position:absolute; left:50%; bottom:52px; transform:translate(-50%,6px);
+    background:rgba(28,28,30,.94); color:#fff; font-size:12px; padding:7px 14px; border-radius:9px;
+    opacity:0; pointer-events:none; transition:opacity .18s ease, transform .18s ease;
+    max-width:80%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .stage-toast.show { opacity:1; transform:translate(-50%,0); }
+
+  /* ===== 托盘菜单组件（复刻 tray-menu.html 设计语言） ===== */
+  .tm-card {
+    background:
+      linear-gradient(rgba(250,250,252,.97), rgba(250,250,252,.97)) padding-box,
+      linear-gradient(135deg, var(--brand) 0%, var(--brand-soft) 60%) border-box;
+    border:1px solid transparent; border-radius:12px; padding:6px;
+    width:236px; max-height:640px; overflow-y:auto; overflow-x:hidden;
+    color:var(--ink); user-select:none; font-size:12.5px; }
+  .tm-card-d { width:254px; }
+  .tm-card::-webkit-scrollbar { width:6px; }
+  .tm-card::-webkit-scrollbar-thumb, .tm-subpanel::-webkit-scrollbar-thumb { background:rgba(0,0,0,.16); border-radius:3px; }
+  .tm-card::-webkit-scrollbar-track, .tm-subpanel::-webkit-scrollbar-track { background:transparent; }
+
+  .tm-item { display:flex; align-items:center; gap:8px; min-height:32px; padding:4px 8px;
+    border-radius:7px; cursor:pointer; transition:background .12s ease; white-space:nowrap; }
+  .tm-item:hover { background:var(--hover); }
+  .tm-item.checked { background:var(--accent-soft); }
+  .tm-item.checked:hover { background:var(--hover); }
+  .tm-label { flex:1 1 auto; overflow:hidden; text-overflow:ellipsis; }
+  .caret { color:var(--sub); flex:0 0 auto; display:inline-flex; }
+  .caret svg { width:14px; height:14px; }
+
+  .mark { width:16px; flex:0 0 16px; text-align:center; font-size:11px; color:#fff; font-weight:700; }
+  .mark.checkbox, .mark.radio { display:inline-flex; align-items:center; justify-content:center;
+    width:15px; height:15px; line-height:1; background:#fff; border:1.5px solid #b9b9c0;
+    color:transparent; transition:background .12s ease, border-color .12s ease; }
+  .mark.checkbox { border-radius:4px; }
+  .mark.radio { border-radius:50%; font-size:9px; }
+  .mark.checkbox.on, .mark.radio.on { background:var(--brand); border-color:var(--brand); color:#fff; }
+
+  .tm-group-head { background:rgba(0,0,0,.025); border:1px solid rgba(0,0,0,.045); }
+  .tm-group-head:hover { background:var(--hover); }
+  .tm-group-head.active-group { background:var(--accent-soft); border-color:var(--brand); }
+  .g-ico { width:16px; flex:0 0 16px; display:inline-flex; align-items:center; justify-content:center; color:var(--sub); }
+  .g-ico svg { width:14px; height:14px; }
+  .g-label { flex:1 1 auto; font-weight:500; }
+  .g-count { font-size:11px; color:var(--sub); font-variant-numeric:tabular-nums; flex:0 0 auto; }
+
+  .tm-sub-head { display:flex; align-items:center; gap:6px; padding:5px 8px 7px; margin-bottom:4px;
+    border-bottom:1px solid var(--line); }
+  .tm-back { color:var(--brand); font-size:12px; cursor:pointer; flex:0 0 auto; padding:2px 4px; border-radius:5px; }
+  .tm-back:hover { background:var(--hover); }
+  .tm-sub-title { font-weight:500; flex:1 1 auto; overflow:hidden; text-overflow:ellipsis; }
+  .tm-lock { flex:0 0 auto; display:inline-flex; align-items:center; gap:3px; color:var(--brand); font-size:10.5px; }
+  .tm-lock svg { width:11px; height:11px; }
+  .tm-sub-hint { font-size:11.5px; color:var(--sub); padding:10px 9px; line-height:1.6; white-space:normal; }
+
+  .tm-subpanel { width:240px; flex:0 0 240px; padding:6px; border-radius:12px; color:var(--ink);
+    font-size:12.5px; user-select:none; max-height:640px; overflow-y:auto; overflow-x:hidden;
+    background:
+      linear-gradient(rgba(250,250,252,.97), rgba(250,250,252,.97)) padding-box,
+      linear-gradient(135deg, var(--brand) 0%, var(--brand-soft) 60%) border-box;
+    border:1px solid transparent; }
+  .tm-subpanel::-webkit-scrollbar { width:6px; }
+  .tm-duo { display:inline-flex; flex-direction:row-reverse; align-items:flex-end; gap:6px; }
+
+  .foot { font-size:11px; color:var(--sub); text-align:center; padding:6px 0 2px; }
+
+  /* 内嵌透明度滑块（同 tray-menu.html 口径） */
+  .slider-box { padding:6px 6px 9px; }
+  .slider-box + .slider-box { border-top:1px solid var(--line); }
+  .s-head { display:flex; align-items:baseline; justify-content:space-between; margin-bottom:6px; }
+  .s-title { font-size:12px; font-weight:500; }
+  .s-val { font-size:12.5px; font-weight:600; color:var(--brand); font-variant-numeric:tabular-nums; }
+  input[type=range] { -webkit-appearance:none; appearance:none; width:100%; height:5px; margin:0 0 7px;
+    border-radius:3px; outline:none; cursor:pointer; display:block;
+    background:linear-gradient(to right, var(--brand) 0%, var(--brand) var(--fill,50%),
+      #d8d8dc var(--fill,50%), #d8d8dc 100%); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; appearance:none; width:14px; height:14px;
+    border-radius:50%; background:#fff; border:3px solid var(--brand);
+    box-shadow:0 1px 4px rgba(0,0,0,.2); cursor:grab; }
+  input[type=range]::-webkit-slider-thumb:active { cursor:grabbing; transform:scale(1.1); }
+  .stops { display:flex; justify-content:space-between; gap:4px; }
+  .stop { flex:1; padding:3px 0; font-size:11px; text-align:center; border:1px solid #d8d8dc; border-radius:5px;
+    background:#fff; color:var(--sub); cursor:pointer; transition:all .15s ease; }
+  .stop:hover { border-color:var(--brand-soft); color:var(--brand); }
+  .stop.active { border-color:var(--brand); background:var(--brand); color:#fff; font-weight:700; }
+
+  /* 三级子选项就地展开（radio 组）/ 主题色 / 背景图案 */
+  .tm-rg-label { font-size:11px; color:var(--sub); padding:7px 8px 3px; }
+  .tm-children { padding-left:14px; }
+  .tm-children .tm-item { font-size:12px; }
+  .tm-strip { padding:2px 4px 9px; border-top:1px solid var(--line); margin-top:2px; }
+  .tm-strip .tm-rg-label { padding-left:4px; }
+  .tm-swatches { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:6px; padding:2px 4px 0; }
+  .swatch { width:20px; height:20px; justify-self:center; padding:0; border-radius:6px;
+    border:2px solid transparent; cursor:pointer; transition:transform .12s ease; }
+  .swatch:hover { transform:scale(1.14); }
+  .swatch.active { border-color:var(--ink); box-shadow:0 0 0 1px #fff inset; }
+  .tm-chips { display:flex; gap:5px; padding:2px 4px 0; flex-wrap:wrap; }
+  .chip { padding:3px 9px; font-size:11px; border:1px solid #d8d8dc; border-radius:5px; background:#fff;
+    color:var(--sub); cursor:pointer; transition:all .15s ease; }
+  .chip:hover { border-color:var(--brand-soft); color:var(--brand); }
+  .chip.active { border-color:var(--brand); background:var(--brand); color:#fff; font-weight:700; }
+
+  /* B 手风琴 */
+  .acc-group { border-radius:7px; }
+  .acc-group .tm-group-head .caret { transition:transform .18s ease; }
+  .acc-group.open .caret { transform:rotate(90deg); }
+  .acc-group.open .tm-group-head { background:var(--accent-soft); border-color:var(--brand); }
+  .acc-body { display:grid; grid-template-rows:0fr; transition:grid-template-rows .22s ease; }
+  .acc-body > .acc-inner { overflow:hidden; min-height:0; }
+  .acc-group.open .acc-body { grid-template-rows:1fr; }
+  .acc-kids { padding:2px 0 4px; }
+
+  /* E 快捷宫格 */
+  .tm-grid2 { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:2px 0; }
+  .tm-tile { border:1px solid rgba(0,0,0,.045); background:rgba(0,0,0,.02); border-radius:8px;
+    cursor:pointer; transition:background .12s ease, border-color .12s ease; }
+  .tm-tile:hover { background:var(--hover); }
+  .tm-tile-toggle { display:flex; align-items:center; justify-content:center; gap:7px;
+    min-height:36px; font-size:12px; }
+  .tm-tile-toggle.checked { background:var(--accent-soft); border-color:var(--brand); }
+  .tm-tile-g { display:flex; flex-direction:column; align-items:center; gap:5px; padding:13px 6px 11px; }
+  .tm-tile-g .g-ico { width:auto; flex:0 0 auto; color:var(--brand); }
+  .tm-tile-g .g-ico svg { width:20px; height:20px; }
+  .tm-tile-g .t-label { font-size:11.5px; font-weight:500; }
+  .tm-tile-g .t-count { font-size:10px; color:var(--sub); }
+
+  /* D 分段控件（分段条贴任务栏位：卡片底部，靠近托盘锚点方向）
+   段条固定律 v2（小M 22:20 澄清）：不要恒定高度——卡片高度随内容自然生长，
+   但段条必须钉在卡片底部（贴托盘侧）：demo 台面用 align-items:flex-end + 卡片
+   flex column + view 在上 seg 在下，内容向上生长时卡底/段条到托盘图标的距离不变，
+   位置感稳定；切层只 toggle active + 重填 view，seg 节点永不重建。 */
+  /* 小M 22:32：滚动容器收进 view（内容区），段条退出滚动范围钉在卡底；
+     段条预留横向滚动能力（未来加菜单段超出卡宽时横向滚，当前 5 段不出现） */
+  .tm-card-d { display:flex; flex-direction:column; }
+  .tm-card-d .tm-view { order:1; overflow-y:auto; overflow-x:hidden; }
+  /* 小M 22:33：内容区滚动条对齐卡片既有口径（6px 细条圆角），加 hover 加深 + track 留白贴边距 */
+  .tm-card-d .tm-view::-webkit-scrollbar { width:6px; }
+  .tm-card-d .tm-view::-webkit-scrollbar-thumb { background:rgba(0,0,0,.16); border-radius:3px; }
+  .tm-card-d .tm-view::-webkit-scrollbar-thumb:hover { background:rgba(0,0,0,.28); }
+  .tm-card-d .tm-view::-webkit-scrollbar-track { background:transparent; }
+  .tm-card-d .tm-seg { order:2; flex:0 0 auto; overflow-x:auto; overflow-y:hidden; }
+  .tm-card-d .tm-seg::-webkit-scrollbar { height:0; }
+  .tm-seg { display:grid; grid-template-columns:repeat(5,1fr); gap:3px; padding:4px 2px 2px;
+    border-top:1px solid var(--line); border-bottom:none; margin-top:4px; margin-bottom:0; }
+  .tm-seg button { display:flex; flex-direction:column; align-items:center; gap:3px; padding:6px 0 5px;
+    border:none; background:none; border-radius:8px; font-size:10px; color:var(--sub);
+    cursor:pointer; transition:all .13s ease; }
+  .tm-seg button svg { width:14px; height:14px; }
+  .tm-seg button:hover { background:var(--hover); color:var(--ink); }
+  .tm-seg button.active { background:var(--accent-soft); color:var(--brand); font-weight:600; }
+  /* ③ 预览态视觉区分：描边虚线框 = 预览中（非锁定），与 active 实底拉开语义 */
+  .tm-seg button.preview { box-shadow:inset 0 0 0 1.5px var(--brand); color:var(--brand); }
+  /* ② 键盘焦点环（unslop：可见焦点环给键盘用户） */
+  .tm-seg button:focus-visible { outline:2px solid var(--brand); outline-offset:1px; }
+  .tm-card-d .tm-view :focus-visible { outline:2px solid var(--brand); outline-offset:1px; border-radius:7px; }
+
+  /* 过渡动画（同 tray-menu.html：只动 opacity/transform） */
+  @keyframes tmFwd { from { opacity:0; transform:translateX(14px); } }
+  @keyframes tmBack { from { opacity:0; transform:translateX(-14px); } }
+  @keyframes tmFadeIn { from { opacity:0; transform:translateX(8px); } }
+  @keyframes tmPop { from { opacity:0; transform:translateY(10px) scale(.97); } }
+  .anim-fwd { animation:tmFwd .16s ease-out; }
+  .anim-back { animation:tmBack .16s ease-out; }
+  .anim-fade { animation:tmFadeIn .15s ease-out; }
+  .tm-pop { animation:tmPop .2s cubic-bezier(.2,.9,.3,1.02); transform-origin:100% 100%; }
+  @media (prefers-reduced-motion:reduce) {
+    .anim-fwd, .anim-back, .anim-fade, .tm-pop { animation:none!important; }
+    .acc-body { transition:none!important; }
+  }
+</style>
+</head>
+<body>
+  <header class="page-head">
+    <h1>托盘菜单二级交互形式 · 5 方案可交互 Demo 集</h1>
+    <p class="sub">复刻 <b>tray-menu.html</b> 现设计语言（卡片 rgba(250,250,252,.97) + 主题色渐变描边 · radius 12 ·
+      12.5px 行 · 15px 勾选方框 · 14px/1.5 线性 SVG · 默认主题 #6c5ce7），数据为真实菜单内容。
+      全部控件可点可拖；<b>三级子菜单（语言/隐藏模式等）就地展开为子选项</b>以聚焦一二级形态对比。
+      已否掉的「纯并排维持现状」不在列，C 为其悬停改良版。拖「固定窗口透明度」滑块会实时改变卡片透明度，
+      「主题色 / 背景图案」即时作用于所在 demo 台面（五个台面互不影响）。</p>
+  </header>
+
+  <nav class="topnav">
+    <a href="#ov">总对比</a>
+    <a href="#demo-a">A 同级展开</a>
+    <a href="#demo-b">B 手风琴</a>
+    <a href="#demo-c">C 双栏悬停</a>
+    <a href="#demo-d">D 分段控件</a>
+    <a href="#demo-e">E 快捷宫格</a>
+  </nav>
+
+  <section class="ov" id="ov">
+    <div class="ov-card">
+      <h2>五方案 × 四维度总对比</h2>
+      <p class="ov-note">评分 1–5，<b>分高为优</b>（「轻快」＝拖沓感低；「实现」＝实现成本低）。</p>
+      <table class="score">
+        <thead>
+          <tr><th>方案</th><th>轻快（拖沓感低）</th><th>美观</th><th>防误触</th><th>实现成本低</th><th>总分</th></tr>
+        </thead>
+        <tbody>
+          <tr class="rec"><td>A 同级展开<span class="rec-pill">推荐</span></td><td>5</td><td>4</td><td>4</td><td>4</td><td class="score-total">17</td></tr>
+          <tr><td>B 手风琴</td><td>4</td><td>3</td><td>3</td><td>5</td><td>15</td></tr>
+          <tr><td>C 双栏悬停切换</td><td>4</td><td>3</td><td>2</td><td>3</td><td>12</td></tr>
+          <tr><td>D 分段控件</td><td>5</td><td>4</td><td>5</td><td>3</td><td class="score-total">17</td></tr>
+          <tr><td>E 快捷宫格</td><td>4</td><td>4</td><td>4</td><td>4</td><td>16</td></tr>
+        </tbody>
+      </table>
+      <p class="ov-foot">A 与 D 总分并列：A 胜在与现设计语言零偏差、改动最小（现 subpanel 逻辑改为就地换页），故列为推荐；
+        D 层级最扁平、防误触最好，若后续愿意做形态重构可作为演进方向。B 是最快落地的兜底；
+        E 适合「把菜单当启动器」的入口效率取向；C 保留双栏信息密度但误触风险最高。</p>
+    </div>
+  </section>
+
+  <section class="demo" id="demo-a">
+    <div class="demo-head">
+      <span class="badge-letter">A</span>
+      <div>
+        <h2>同级展开（推荐）</h2>
+        <p class="desc">单列 240px：点分组头 → 整页内容左滑切换为该组子项（顶部细面包屑 ‹ 返回）；点返回回一级。
+          试试：透明度（拖滑块卡片实时变透明）、窗口与界面（换主题色 / 背景图案即时生效）。</p>
+      </div>
+    </div>
+    <div class="stage" id="stage-a"></div>
+    <div class="verdict">
+      <div class="v-line"><span class="v-tag v-pro">优</span><span><span class="dim">【拖沓感】</span>单列整页切换、无并排展开等待，最跟手；<span class="dim">【美观】</span>与现设计语言零偏差；<span class="dim">【实现】</span>把现有 subpanel 渲染改为就地换页即可，成本低。</span></div>
+      <div class="v-line"><span class="v-tag v-con">缺</span><span><span class="dim">【误触】</span>无悬停类误触，但分组 → 子项天然多一跳；连续调多个分组时需反复经面包屑返回，动线稍绕。</span></div>
+    </div>
+  </section>
+
+  <section class="demo" id="demo-b">
+    <div class="demo-head">
+      <span class="badge-letter">B</span>
+      <div>
+        <h2>手风琴</h2>
+        <p class="desc">单列：分组头点击在原列表内就地展开子项（一次只开一组，chevron 旋转 90°），卡片高度自然生长。</p>
+      </div>
+    </div>
+    <div class="stage" id="stage-b"></div>
+    <div class="verdict">
+      <div class="v-line"><span class="v-tag v-pro">优</span><span><span class="dim">【实现】</span>纯 DOM 折叠，改动最小、最快落地；<span class="dim">【美观】</span>单列干净，高度自然生长符合直觉。</span></div>
+      <div class="v-line"><span class="v-tag v-con">缺</span><span><span class="dim">【拖沓感】</span>展开后整卡变高、其余项被推走，切换时内容跳动；<span class="dim">【误触】</span>分组头兼具标题与开关，误点即展开/收起，多组状态一览性差。</span></div>
+    </div>
+  </section>
+
+  <section class="demo" id="demo-c">
+    <div class="demo-head">
+      <span class="badge-letter">C</span>
+      <div>
+        <h2>双栏悬停切换</h2>
+        <p class="desc">保留并排双栏（右主卡 236 + 左子面板 240，底对齐贴托盘，即现状布局）：悬停分组头 300ms 即预览换右栏内容（淡入），
+          点击锁定（再点同组解锁，× 收起）。</p>
+      </div>
+    </div>
+    <div class="stage" id="stage-c"></div>
+    <div class="verdict">
+      <div class="v-line"><span class="v-tag v-pro">优</span><span><span class="dim">【拖沓感】</span>hover 300ms 即预览，比点击少一步；<span class="dim">【美观】</span>保留双栏信息密度，一级列表高度恒定。</span></div>
+      <div class="v-line"><span class="v-tag v-con">缺</span><span><span class="dim">【误触】</span>划过分组头就换内容，最易误触、难驻留细读；<span class="dim">【实现】</span>hover 预览 / 点击锁定 / 收起三套状态要维护；右栏高频跳动也显拖沓。</span></div>
+    </div>
+  </section>
+
+  <section class="demo" id="demo-d">
+    <div class="demo-head">
+      <span class="badge-letter">D</span>
+      <div>
+        <h2>分段控件（Segmented）· 分段条贴任务栏位</h2>
+        <p class="desc">分段条贴任务栏位（卡片底部），并融合 C 方案悬停预览：悬停段 300ms 预览切层（不锁定），移出回锁定层，点击才锁定。当前层常驻段条。
+        「窗口与界面」缩写为「界面」以适配段宽（悬停段可见全名）。</p>
+      </div>
+    </div>
+    <div class="stage" id="stage-d"></div>
+    <div class="verdict">
+      <div class="v-line"><span class="v-tag v-pro">优</span><span><span class="dim">【拖沓感】</span>层级最扁平，切组零下钻；<span class="dim">【误触】</span>大目标分段条、误触最低；当前层常驻，上下文不丢。</span></div>
+      <div class="v-line"><span class="v-tag v-con">缺</span><span><span class="dim">【实现】</span>与现「分组头列表」形态差异最大，重构与用户心智迁移成本高；<span class="dim">【美观】</span>分组名需缩写，段条额外占一行高度。</span></div>
+    </div>
+  </section>
+
+  <section class="demo" id="demo-e">
+    <div class="demo-head">
+      <span class="badge-letter">E</span>
+      <div>
+        <h2>快捷宫格（Grid launcher）</h2>
+        <p class="desc">一级直接以 2×N 宫格铺开：高频开关（显示/隐藏、固定窗口）为可点切换瓦片，四个分组为大图标入口
+          （单击直达二级列表 + 顶部返回），底部退出。对比入口效率。</p>
+      </div>
+    </div>
+    <div class="stage" id="stage-e"></div>
+    <div class="verdict">
+      <div class="v-line"><span class="v-tag v-pro">优</span><span><span class="dim">【拖沓感】</span>入口一屏全览、单击直达，进组效率最高；<span class="dim">【美观】</span>宫格大目标整齐易点。</span></div>
+      <div class="v-line"><span class="v-tag v-con">缺</span><span><span class="dim">【误触】</span>大目标邻近格误触风险略升；<span class="dim">【实现】</span>高频开关在网格中被弱化，二级仍需返回，一级信息密度低。</span></div>
+    </div>
+  </section>
+
+  <footer class="page-foot">
+    <div>ClipSense · 托盘菜单二级交互形式 demo 集 · 2026-11-27 生成 · 单文件静态页（JS 全内联、无外部依赖），未改动 src/tests/dist，未 commit。</div>
+    <div>Windows 打开：<code>file:///D:/Montarius/source/clipboard-spike/demo/tray-menu-ux-demos.html</code>；
+      设计与数据取自 src/renderer/tray-menu.html（236/240 卡片、#6c5ce7、15px 勾选框、20–100% 滑块 + 30–100% 档位）。</div>
+  </footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ===== 图标（与 tray-menu.html 同集：线性 / 1.5 stroke / currentColor） ===== */
+  var ICONS = {
+    opacity: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/></svg>',
+    window: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>',
+    pet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.5" cy="9" r="1.8"/><circle cx="17.5" cy="9" r="1.8"/><circle cx="10.5" cy="5.5" r="1.8"/><circle cx="13.5" cy="5.5" r="1.8"/><path d="M12 11c-3.5 0-6.5 2.8-6.5 5.5 0 1.6 1.2 2.5 2.8 2.5 1.2 0 2.4-.6 3.7-.6s2.5.6 3.7.6c1.6 0 2.8-.9 2.8-2.5 0-2.7-3-5.5-6.5-5.5z"/></svg>',
+    system: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    caretR: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>',
+    caretL: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
+    power: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>',
+    list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="4" y1="6" x2="4.01" y2="6"/><line x1="4" y1="12" x2="4.01" y2="12"/><line x1="4" y1="18" x2="4.01" y2="18"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>'
+  };
+
+  var DEFAULT_BRAND = '#6c5ce7';
+  var STOPS = [30, 40, 50, 60, 70, 80, 100];
+  var THEME_PRESETS = [
+    ['暮光紫', '#6c5ce7'], ['海蓝', '#3b82f6'], ['青碧', '#0ea5a5'], ['松绿', '#22a06b'],
+    ['暖橙', '#f59e0b'], ['珊瑚红', '#ef4444'], ['樱粉', '#ec4899'], ['石墨', '#64748b']
+  ];
+  var PATTERNS = [['none', '清爽'], ['dots', '轻点缀'], ['grid', '结构感'], ['stripes', '斜纹']];
+  var WALLPAPER = 'radial-gradient(900px 420px at 72% 10%, #2e2e40, #191922 58%, #121218)';
+
+  /* ===== 真实菜单数据（tray-menu.html compose 口径） =====
+     front：显示/隐藏、固定窗口；groups：透明度(2)/窗口与界面(7)/桌宠(3)/系统(5)；tail：退出。 */
+  function freshData() {
+    return {
+      front: [
+        { type: 'check', label: '显示/隐藏', checked: true },
+        { type: 'check', label: '固定窗口', checked: false }
+      ],
+      groups: [
+        { key: 'opacity', label: '透明度', icon: 'opacity', count: 2 },
+        { key: 'window', label: '窗口与界面', icon: 'window', count: 7 },
+        { key: 'pet', label: '桌宠', icon: 'pet', count: 3 },
+        { key: 'system', label: '系统', icon: 'system', count: 5 }
+      ],
+      children: {
+        opacity: { type: 'sliders' },
+        window: [
+          { type: 'radioGroup', label: '语言 / Language',
+            options: [{ label: '中文', checked: true }, { label: 'English' }] },
+          { type: 'radioGroup', label: '隐藏模式',
+            options: [{ label: '贴边隐藏', checked: true }, { label: '桌宠模式' }, { label: '完全隐藏' }] },
+          { type: 'radioGroup', label: '自动隐藏倒计时',
+            options: [{ label: '1 秒' }, { label: '3 秒', checked: true }, { label: '5 秒' }, { label: '不自动隐藏' }] },
+          { type: 'radioGroup', label: '历史上限',
+            options: [{ label: '100 条' }, { label: '500 条', checked: true }, { label: '2000 条' }] },
+          { type: 'check', label: '自动打标签', checked: true },
+          { type: 'themeStrip', label: '主题色' },
+          { type: 'patternChips', label: '背景图案' }
+        ],
+        pet: [
+          { type: 'check', label: '点击桌宠时唤出面板', checked: true },
+          { type: 'radioGroup', label: '桌宠大小',
+            options: [{ label: '小' }, { label: '标准', checked: true }, { label: '大' }] },
+          { type: 'radioGroup', label: '桌宠形象',
+            options: [{ label: '柴犬', checked: true }, { label: '柯基' }, { label: '橘猫' }] }
+        ],
+        system: [
+          { type: 'action', label: '检查更新', toast: '当前已是最新版本 v0.9.3' },
+          { type: 'action', label: '关于 ClipSense', toast: 'ClipSense v0.9.3 · 剪贴板常驻工具' },
+          { type: 'action', label: '清空历史', toast: '已清空 128 条历史' },
+          { type: 'check', label: '调试模式（主面板 DevTools）', checked: false },
+          { type: 'check', label: '调试模式（桌宠 DevTools）', checked: false }
+        ]
+      },
+      exit: { type: 'action', label: '退出', toast: '（Demo）退出动作 · 演示环境不会真正退出' }
+    };
+  }
+
+  /* ===== 工具 ===== */
+  function h(tag, cls) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    return e;
+  }
+  function hexRgb(hex) { return [1, 3, 5].map(function (i) { return parseInt(hex.slice(i, i + 2), 16); }); }
+  function lighten(hex, t) {
+    return '#' + hexRgb(hex).map(function (c) {
+      return Math.round(c + (255 - c) * t).toString(16).padStart(2, '0');
+    }).join('');
+  }
+  function rgba(hex, a) { var r = hexRgb(hex); return 'rgba(' + r[0] + ',' + r[1] + ',' + r[2] + ',' + a + ')'; }
+  function isDefault(hex) { return hex.toLowerCase() === DEFAULT_BRAND; }
+  function applyAccent(stage, hex) {
+    stage.style.setProperty('--brand', hex);
+    stage.style.setProperty('--brand-soft', isDefault(hex) ? '#a29bfe' : lighten(hex, .35));
+    stage.style.setProperty('--accent-soft', rgba(hex, .2));
+    stage.style.setProperty('--hover', rgba(hex, .09));
+    stage.style.setProperty('--pattern-color', rgba(isDefault(hex) ? '#a29bfe' : lighten(hex, .25), .24));
+    stage._accent = hex;
+  }
+  function applyPattern(stage, id) {
+    var c = 'var(--pattern-color)';
+    if (id === 'dots') {
+      stage.style.backgroundImage = WALLPAPER + ', radial-gradient(circle, ' + c + ' 0 1.5px, transparent 1.9px)';
+      stage.style.backgroundSize = 'auto, 12px 12px';
+    } else if (id === 'grid') {
+      stage.style.backgroundImage = WALLPAPER + ', linear-gradient(to right,' + c + ' 1px,transparent 1px),linear-gradient(to bottom,' + c + ' 1px,transparent 1px)';
+      stage.style.backgroundSize = 'auto, 12px 12px';
+    } else if (id === 'stripes') {
+      stage.style.backgroundImage = WALLPAPER + ', repeating-linear-gradient(135deg, transparent 0 10px, ' + c + ' 10px 11px)';
+      stage.style.backgroundSize = 'auto, auto';
+    } else {
+      stage.style.backgroundImage = WALLPAPER;
+      stage.style.backgroundSize = 'auto';
+    }
+  }
+  function toast(stage, msg) {
+    var t = stage._toastEl;
+    if (!t) { t = h('div', 'stage-toast'); stage.appendChild(t); stage._toastEl = t; }
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(stage._toastTimer);
+    stage._toastTimer = setTimeout(function () { t.classList.remove('show'); }, 1500);
+  }
+  function setView(view, animCls) {
+    view.innerHTML = ''; // 换页先清空旧内容，避免返回后节点翻倍
+    view.classList.remove('anim-fwd', 'anim-back', 'anim-fade');
+    if (animCls) { void view.offsetWidth; view.classList.add(animCls); }
+  }
+  function syncCheckMark(m, on) {
+    m.classList.toggle('on', on);
+    m.textContent = on ? '\u2713' : '';
+  }
+  function syncRadioMark(m, on) {
+    m.classList.toggle('on', on);
+    m.textContent = on ? '\u25CF' : '';
+  }
+  function taskbar(stage) {
+    var bar = h('div', 'taskbar');
+    var tray = h('div', 'tb-tray');
+    var ico = h('span', 'tb-ico');
+    ico.innerHTML = ICONS.pet;
+    ico.title = 'ClipSense 托盘图标（演示）';
+    var time = h('span');
+    time.textContent = '21:54';
+    tray.appendChild(ico);
+    tray.appendChild(time);
+    bar.appendChild(tray);
+    stage.appendChild(bar);
+  }
+  function makeCtx(stage, card, data) {
+    return { stage: stage, card: card, data: data, opacity: { pinned: 60, passthrough: 50 } };
+  }
+  function childrenOf(data, key) {
+    var c = data.children[key];
+    return Array.isArray(c) ? c : [c];
+  }
+
+  /* ===== 行构造器 ===== */
+  function checkRow(node, ctx) {
+    var row = h('div', 'tm-item' + (node.checked ? ' checked' : ''));
+    var m = h('span', 'mark checkbox');
+    syncCheckMark(m, node.checked);
+    var lab = h('span', 'tm-label');
+    lab.textContent = node.label;
+    row.appendChild(m);
+    row.appendChild(lab);
+    row.addEventListener('click', function () {
+      node.checked = !node.checked;
+      row.classList.toggle('checked', node.checked);
+      syncCheckMark(m, node.checked);
+    });
+    return row;
+  }
+  function actionRow(node, ctx) {
+    var row = h('div', 'tm-item');
+    row.appendChild(h('span', 'mark'));
+    var lab = h('span', 'tm-label');
+    lab.textContent = node.label;
+    row.appendChild(lab);
+    row.addEventListener('click', function () { toast(ctx.stage, node.toast); });
+    return row;
+  }
+  function exitRow(node, ctx) {
+    var row = h('div', 'tm-item');
+    var ico = h('span', 'g-ico');
+    ico.innerHTML = ICONS.power;
+    var lab = h('span', 'tm-label');
+    lab.textContent = node.label;
+    row.appendChild(ico);
+    row.appendChild(lab);
+    row.addEventListener('click', function () { toast(ctx.stage, node.toast); });
+    return row;
+  }
+  function radioGroupBlock(g, ctx) {
+    var wrap = h('div', 'tm-rg');
+    var head = h('div', 'tm-rg-label');
+    head.textContent = g.label;
+    wrap.appendChild(head);
+    var kids = h('div', 'tm-children');
+    var rows = [];
+    g.options.forEach(function (opt) {
+      var row = h('div', 'tm-item' + (opt.checked ? ' checked' : ''));
+      var m = h('span', 'mark radio');
+      syncRadioMark(m, opt.checked);
+      var lab = h('span', 'tm-label');
+      lab.textContent = opt.label;
+      row.appendChild(m);
+      row.appendChild(lab);
+      row.addEventListener('click', function () {
+        g.options.forEach(function (o) { o.checked = (o === opt); });
+        rows.forEach(function (r) {
+          r.row.classList.toggle('checked', r.opt.checked);
+          syncRadioMark(r.m, r.opt.checked);
+        });
+      });
+      rows.push({ row: row, opt: opt, m: m });
+      kids.appendChild(row);
+    });
+    wrap.appendChild(kids);
+    return wrap;
+  }
+  function slidersBlock(ctx) {
+    var wrap = h('div', 'tm-sliders');
+    [['pinned', '固定窗口透明度'], ['passthrough', '穿透透明度']].forEach(function (pair) {
+      var kind = pair[0], label = pair[1];
+      var box = h('div', 'slider-box');
+      var sHead = h('div', 's-head');
+      var st = h('span', 's-title');
+      st.textContent = label;
+      var sv = h('span', 's-val');
+      sHead.appendChild(st);
+      sHead.appendChild(sv);
+      var input = document.createElement('input');
+      input.type = 'range';
+      input.min = '20';
+      input.max = '100';
+      input.step = '1';
+      var stopsEl = h('div', 'stops');
+      box.appendChild(sHead);
+      box.appendChild(input);
+      box.appendChild(stopsEl);
+      var pct = ctx.opacity[kind];
+      function paint(p) {
+        sv.textContent = Math.round(p) + '%';
+        input.style.setProperty('--fill', ((p - 20) / 80 * 100) + '%');
+        Array.prototype.forEach.call(stopsEl.children, function (b) {
+          b.classList.toggle('active', Math.abs(Number(b.dataset.pct) - p) < 0.5);
+        });
+      }
+      function set(p, fromInput) {
+        p = Math.max(20, Math.min(100, Math.round(Number(p))));
+        ctx.opacity[kind] = p;
+        if (!fromInput) input.value = String(p);
+        paint(p);
+        if (kind === 'pinned' && ctx.card) ctx.card.style.opacity = (p / 100).toFixed(2);
+      }
+      STOPS.forEach(function (s) {
+        var b = h('button', 'stop' + (Math.abs(s - pct) < 0.5 ? ' active' : ''));
+        b.textContent = s + '%';
+        b.dataset.pct = String(s);
+        b.addEventListener('click', function (e) { e.stopPropagation(); set(s); });
+        stopsEl.appendChild(b);
+      });
+      input.addEventListener('input', function () { set(this.value, true); });
+      input.value = String(pct);
+      paint(pct);
+      wrap.appendChild(box);
+    });
+    return wrap;
+  }
+  function themeStrip(ctx) {
+    var box = h('div', 'tm-strip');
+    var head = h('div', 'tm-rg-label');
+    head.textContent = '主题色（demo 台面即时换肤）';
+    box.appendChild(head);
+    var row = h('div', 'tm-swatches');
+    THEME_PRESETS.forEach(function (p) {
+      var b = h('button', 'swatch' + (p[1] === DEFAULT_BRAND ? ' active' : ''));
+      b.style.background = p[1];
+      b.title = p[0] + ' ' + p[1];
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        applyAccent(ctx.stage, p[1]);
+        Array.prototype.forEach.call(row.children, function (x) { x.classList.remove('active'); });
+        b.classList.add('active');
+        toast(ctx.stage, '主题色 → ' + p[0]);
+      });
+      row.appendChild(b);
+    });
+    box.appendChild(row);
+    return box;
+  }
+  function patternChips(ctx) {
+    var box = h('div', 'tm-strip');
+    var head = h('div', 'tm-rg-label');
+    head.textContent = '背景图案（demo 台面即时预览）';
+    box.appendChild(head);
+    var row = h('div', 'tm-chips');
+    PATTERNS.forEach(function (p) {
+      var b = h('button', 'chip' + (p[0] === 'none' ? ' active' : ''));
+      b.textContent = p[1];
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        applyPattern(ctx.stage, p[0]);
+        Array.prototype.forEach.call(row.children, function (x) { x.classList.remove('active'); });
+        b.classList.add('active');
+      });
+      row.appendChild(b);
+    });
+    box.appendChild(row);
+    return box;
+  }
+  function renderChildren(list, ctx, container) {
+    list.forEach(function (n) {
+      if (n.type === 'check') container.appendChild(checkRow(n, ctx));
+      else if (n.type === 'radioGroup') container.appendChild(radioGroupBlock(n, ctx));
+      else if (n.type === 'action') container.appendChild(actionRow(n, ctx));
+      else if (n.type === 'themeStrip') container.appendChild(themeStrip(ctx));
+      else if (n.type === 'patternChips') container.appendChild(patternChips(ctx));
+      else if (n.type === 'sliders') container.appendChild(slidersBlock(ctx));
+    });
+  }
+  function groupHead(g, ctx, onClick, caretIcon) {
+    var head = h('div', 'tm-item tm-group-head');
+    head.dataset.key = g.key;
+    var ico = h('span', 'g-ico');
+    ico.innerHTML = ICONS[g.icon];
+    var lab = h('span', 'g-label');
+    lab.textContent = g.label;
+    var cnt = h('span', 'g-count');
+    cnt.textContent = g.count + ' 项';
+    var caret = h('span', 'caret');
+    caret.innerHTML = caretIcon || ICONS.caretL;
+    head.appendChild(ico);
+    head.appendChild(lab);
+    head.appendChild(cnt);
+    head.appendChild(caret);
+    head.addEventListener('click', function (e) { e.stopPropagation(); onClick(g, head); });
+    return head;
+  }
+  function subHead(title, onBack, backText) {
+    var head = h('div', 'tm-sub-head');
+    var back = h('span', 'tm-back');
+    back.textContent = backText || '\u2039 返回';
+    back.addEventListener('click', function (e) { e.stopPropagation(); onBack(); });
+    var t = h('span', 'tm-sub-title');
+    t.textContent = title;
+    head.appendChild(back);
+    head.appendChild(t);
+    return head;
+  }
+  function footEl() {
+    var f = h('div', 'foot');
+    f.textContent = 'Esc 关闭 · 设置自动保存';
+    return f;
+  }
+
+  /* ===== A 同级展开（推荐）：单列整页换页 + 细面包屑返回 ===== */
+  function demoA() {
+    var stage = document.getElementById('stage-a');
+    applyAccent(stage, DEFAULT_BRAND);
+    var data = freshData();
+    var card = h('div', 'tm-card tm-pop');
+    var view = h('div', 'tm-view');
+    card.appendChild(view);
+    stage.appendChild(card);
+    taskbar(stage);
+    var ctx = makeCtx(stage, card, data);
+    function level1(animCls) {
+      setView(view, animCls);
+      data.front.forEach(function (n) { view.appendChild(checkRow(n, ctx)); });
+      data.groups.forEach(function (g) {
+        view.appendChild(groupHead(g, ctx, function (gg) { level2(gg, 'tm-anim-fwd'); }, ICONS.caretL));
+      });
+      view.appendChild(exitRow(data.exit, ctx));
+      view.appendChild(footEl());
+    }
+    function level2(g, animCls) {
+      setView(view, animCls);
+      view.appendChild(subHead(g.label, function () { level1('tm-anim-back'); }));
+      var kids = h('div');
+      renderChildren(childrenOf(data, g.key), ctx, kids);
+      view.appendChild(kids);
+    }
+    level1();
+  }
+
+  /* ===== B 手风琴：原列表内展开，一次一组，chevron 旋转 ===== */
+  function demoB() {
+    var stage = document.getElementById('stage-b');
+    applyAccent(stage, DEFAULT_BRAND);
+    var data = freshData();
+    var card = h('div', 'tm-card tm-pop');
+    stage.appendChild(card);
+    taskbar(stage);
+    var ctx = makeCtx(stage, card, data);
+    data.front.forEach(function (n) { card.appendChild(checkRow(n, ctx)); });
+    data.groups.forEach(function (g) {
+      var wrap = h('div', 'acc-group');
+      var head = h('div', 'tm-item tm-group-head');
+      head.dataset.key = g.key;
+      var ico = h('span', 'g-ico');
+      ico.innerHTML = ICONS[g.icon];
+      var lab = h('span', 'g-label');
+      lab.textContent = g.label;
+      var cnt = h('span', 'g-count');
+      cnt.textContent = g.count + ' 项';
+      var caret = h('span', 'caret');
+      caret.innerHTML = ICONS.caretR;
+      head.appendChild(ico);
+      head.appendChild(lab);
+      head.appendChild(cnt);
+      head.appendChild(caret);
+      var body = h('div', 'acc-body');
+      var inner = h('div', 'acc-inner');
+      var kids = h('div', 'acc-kids');
+      renderChildren(childrenOf(data, g.key), ctx, kids);
+      inner.appendChild(kids);
+      body.appendChild(inner);
+      head.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var wasOpen = wrap.classList.contains('open');
+        Array.prototype.forEach.call(card.querySelectorAll('.acc-group.open'), function (x) {
+          x.classList.remove('open');
+        });
+        if (!wasOpen) wrap.classList.add('open');
+      });
+      wrap.appendChild(head);
+      wrap.appendChild(body);
+      card.appendChild(wrap);
+    });
+    card.appendChild(exitRow(data.exit, ctx));
+    card.appendChild(footEl());
+  }
+
+  /* ===== C 双栏悬停切换：保留并排，hover 300ms 预览 + 点击锁定 ===== */
+  function demoC() {
+    var stage = document.getElementById('stage-c');
+    applyAccent(stage, DEFAULT_BRAND);
+    var data = freshData();
+    var duo = h('div', 'tm-duo');
+    var sub = h('div', 'tm-subpanel');
+    var card = h('div', 'tm-card tm-pop');
+    duo.appendChild(card);
+    duo.appendChild(sub);
+    stage.appendChild(duo);
+    taskbar(stage);
+    var ctx = makeCtx(stage, card, data);
+    var locked = null;
+    var hoverTimer = null;
+    function groupByKey(key) {
+      return data.groups.filter(function (g) { return g.key === key; })[0];
+    }
+    function showHint() {
+      sub.classList.remove('anim-fade');
+      sub.innerHTML = '';
+      var hint = h('div', 'tm-sub-hint');
+      hint.textContent = '悬停左侧分组头 300ms 预览子项；点击分组头锁定（再点同组解锁），× 收起。';
+      sub.appendChild(hint);
+    }
+    function show(key) {
+      var g = groupByKey(key);
+      sub.classList.remove('anim-fade');
+      void sub.offsetWidth;
+      sub.classList.add('anim-fade');
+      sub.innerHTML = '';
+      var head = h('div', 'tm-sub-head');
+      var close = h('span', 'tm-back');
+      close.textContent = '\u00d7 收起';
+      close.addEventListener('click', function (e) {
+        e.stopPropagation();
+        locked = null;
+        syncActive();
+        showHint();
+      });
+      var t = h('span', 'tm-sub-title');
+      t.textContent = g.label;
+      head.appendChild(close);
+      head.appendChild(t);
+      if (locked === key) {
+        var lk = h('span', 'tm-lock');
+        lk.innerHTML = ICONS.lock;
+        var lt = h('span');
+        lt.textContent = '已锁定';
+        lk.appendChild(lt);
+        head.appendChild(lk);
+      }
+      sub.appendChild(head);
+      var kids = h('div');
+      renderChildren(childrenOf(data, key), ctx, kids);
+      sub.appendChild(kids);
+    }
+    function syncActive() {
+      Array.prototype.forEach.call(card.querySelectorAll('.tm-group-head'), function (hd) {
+        hd.classList.toggle('active-group', hd.dataset.key === locked);
+      });
+    }
+    data.front.forEach(function (n) { card.appendChild(checkRow(n, ctx)); });
+    data.groups.forEach(function (g) {
+      var head = groupHead(g, ctx, function () {
+        locked = (locked === g.key) ? null : g.key;
+        syncActive();
+        show(g.key);
+      }, ICONS.caretL);
+      head.addEventListener('mouseenter', function () {
+        if (locked && locked !== g.key) return;
+        if (locked === g.key) return;
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(function () { show(g.key); }, 300);
+      });
+      head.addEventListener('mouseleave', function () { clearTimeout(hoverTimer); });
+      card.appendChild(head);
+    });
+    card.appendChild(exitRow(data.exit, ctx));
+    card.appendChild(footEl());
+    showHint();
+  }
+
+  /* ===== D 分段控件：顶部 icon+label 分段条切层 ===== */
+  function demoD() {
+    var stage = document.getElementById('stage-d');
+    applyAccent(stage, DEFAULT_BRAND);
+    var data = freshData();
+    var card = h('div', 'tm-card tm-card-d tm-pop');
+    stage.appendChild(card);
+    taskbar(stage);
+    var ctx = makeCtx(stage, card, data);
+    var seg = h('div', 'tm-seg');
+    var view = h('div', 'tm-view');
+    card.appendChild(seg);
+    card.appendChild(view);
+    var shortNames = { opacity: '透明度', window: '界面', pet: '桌宠', system: '系统' };
+    var tabs = [{ key: 'menu', label: '菜单', icon: 'list', title: '一级菜单' }].concat(
+      data.groups.map(function (g) {
+        return { key: g.key, label: shortNames[g.key], icon: g.icon, title: g.label };
+      })
+    );
+    var btns = [];
+    var hoverTimer = null;
+    var pinnedKey = 'menu'; // 点击锁定层
+    var previewKey = null;  // 当前预览层（hover 进入子菜单内容时升格为锁定）
+    // ③ 预览态视觉区分：active（实底）只属锁定层，预览段用 preview 描边态
+    function syncSegStates() {
+      btns.forEach(function (p) {
+        p.b.classList.toggle('active', p.key === pinnedKey);
+        p.b.classList.toggle('preview', p.key === previewKey);
+      });
+    }
+    tabs.forEach(function (t, i) {
+      var b = h('button', i === 0 ? 'active' : '');
+      b.type = 'button';
+      b.title = t.title;
+      var ic = h('span', 'g-ico');
+      ic.innerHTML = ICONS[t.icon];
+      var lb = h('span');
+      lb.textContent = t.label;
+      b.appendChild(ic);
+      b.appendChild(lb);
+      // C 融合 + 22:39 小M 修复：悬停段 300ms 预览；鼠标移入预览层的内容区（去操作
+      // 子菜单）= 预览层升格为锁定层（与点击一致），不再回弹旧锁定层
+      b.addEventListener('mouseenter', function () {
+        if (pinnedKey === t.key) return;
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(function () { previewKey = t.key; select(t.key, false); syncSegStates(); }, 300);
+      });
+      b.addEventListener('mouseleave', function () {
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(function () {
+          if (previewKey) { pinnedKey = previewKey; previewKey = null; select(pinnedKey, false); }
+          else { select(pinnedKey, false); }
+          syncSegStates();
+        }, 250);
+      });
+      b.addEventListener('click', function () {
+        clearTimeout(hoverTimer);
+        previewKey = null;
+        pinnedKey = t.key;
+        select(t.key, true);
+        syncSegStates();
+      });
+      // ② 键盘可达：段条左右键导航（焦点在段上时），Enter/Space 走原生 click
+      b.addEventListener('keydown', function (e) {
+        var i = btns.findIndex(function (p) { return p.b === b; });
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          var n = btns[(i + (e.key === 'ArrowRight' ? 1 : btns.length - 1)) % btns.length];
+          clearTimeout(hoverTimer); previewKey = null; pinnedKey = n.key;
+          select(n.key, true); syncSegStates(); n.b.focus();
+        } else if (e.key === 'Escape') {
+          clearTimeout(hoverTimer); previewKey = null; pinnedKey = 'menu';
+          select('menu', true); syncSegStates();
+        }
+      });
+      btns.push({ b: b, key: t.key });
+      seg.appendChild(b);
+    });
+    // 鼠标进入内容区：若正处预览层，升格为锁定（与点击行为一致）
+    view.addEventListener('mouseenter', function () {
+      if (previewKey) {
+        clearTimeout(hoverTimer);
+        pinnedKey = previewKey;
+        previewKey = null;
+        syncSegStates();
+      }
+    });
+    // ① 计时器泄漏防护：页面隐藏时清掉挂起的预览定时器（切标签页不重填 DOM）
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        clearTimeout(hoverTimer);
+        hoverTimer = null;
+      }
+    });
+    function select(key, pin) {
+      if (pin) pinnedKey = key;
+      btns.forEach(function (p) { p.b.classList.toggle('active', p.key === key); });
+      setView(view, 'tm-anim-fwd');
+      if (key === 'menu') {
+        data.front.forEach(function (n) { view.appendChild(checkRow(n, ctx)); });
+        view.appendChild(exitRow(data.exit, ctx));
+        view.appendChild(footEl());
+      } else {
+        var kids = h('div');
+        renderChildren(childrenOf(data, key), ctx, kids);
+        view.appendChild(kids);
+        view.appendChild(footEl());
+      }
+    }
+    pinnedKey = 'menu';
+    select('menu', true);
+  }
+
+  /* ===== E 快捷宫格：2×N 入口 + 高频开关瓦片，二级变列表 + 返回 ===== */
+  function demoE() {
+    var stage = document.getElementById('stage-e');
+    applyAccent(stage, DEFAULT_BRAND);
+    var data = freshData();
+    var card = h('div', 'tm-card tm-pop');
+    var view = h('div', 'tm-view');
+    card.appendChild(view);
+    stage.appendChild(card);
+    taskbar(stage);
+    var ctx = makeCtx(stage, card, data);
+    function level1(animCls) {
+      setView(view, animCls);
+      var quick = h('div', 'tm-grid2');
+      data.front.forEach(function (n) {
+        var tile = h('div', 'tm-tile tm-tile-toggle' + (n.checked ? ' checked' : ''));
+        var m = h('span', 'mark checkbox');
+        syncCheckMark(m, n.checked);
+        var lab = h('span');
+        lab.textContent = n.label;
+        tile.appendChild(m);
+        tile.appendChild(lab);
+        tile.addEventListener('click', function () {
+          n.checked = !n.checked;
+          tile.classList.toggle('checked', n.checked);
+          syncCheckMark(m, n.checked);
+        });
+        quick.appendChild(tile);
+      });
+      view.appendChild(quick);
+      var grid = h('div', 'tm-grid2');
+      data.groups.forEach(function (g) {
+        var tile = h('div', 'tm-tile tm-tile-g');
+        tile.dataset.key = g.key;
+        var ico = h('span', 'g-ico');
+        ico.innerHTML = ICONS[g.icon];
+        var lab = h('span', 't-label');
+        lab.textContent = g.label;
+        var cnt = h('span', 't-count');
+        cnt.textContent = g.count + ' 项';
+        tile.appendChild(ico);
+        tile.appendChild(lab);
+        tile.appendChild(cnt);
+        tile.addEventListener('click', function () { level2(g, 'tm-anim-fwd'); });
+        grid.appendChild(tile);
+      });
+      view.appendChild(grid);
+      view.appendChild(exitRow(data.exit, ctx));
+      view.appendChild(footEl());
+    }
+    function level2(g, animCls) {
+      setView(view, animCls);
+      view.appendChild(subHead(g.label, function () { level1('tm-anim-back'); }));
+      var kids = h('div');
+      renderChildren(childrenOf(data, g.key), ctx, kids);
+      view.appendChild(kids);
+    }
+    level1();
+  }
+
+  demoA();
+  demoB();
+  demoC();
+  demoD();
+  demoE();
+})();
+</script>
+</body>
+</html>

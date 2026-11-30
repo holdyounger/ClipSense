@@ -30,6 +30,7 @@ function mkEl(tag) {
     classList: {
       _s: new Set(),
       add(c) { this._s.add(c); },
+      remove(...cs) { cs.forEach((c) => this._s.delete(c)); },
       contains(c) { return this._s.has(c); },
       toggle(c, f) { f ? this._s.add(c) : this._s.delete(c); },
     },

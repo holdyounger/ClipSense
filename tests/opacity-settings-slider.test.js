@@ -57,18 +57,22 @@ describe('computeOpacity 自定义固定档（pinnedOpacity）', () => {
 describe('统一托盘菜单浮窗渲染层（tray-menu.html）', () => {
   const html = read('dist/renderer/tray-menu.html');
 
-  test('产物存在 + 圆角阴影卡片 + 透明底 + 滚动', () => {
+  test('产物存在 + 圆角卡片 + 透明底 + 内部滚动（D 形态单列）', () => {
     assert.match(html, /background: transparent/, '窗体透明底');
-    assert.match(html, /\.card, \.subpanel\s*\{[^}]*border-radius/, '卡片圆角');
-    assert.match(html, /box-shadow:/, '卡片阴影');
-    assert.match(html, /overflow-y:\s*auto/, '菜单项多时内部滚动');
+    assert.match(html, /\.card\s*\{[^}]*border-radius/, '卡片圆角');
+    assert.match(html, /overflow-y:\s*auto/, '菜单项多时内部滚动（滚动容器 = .tm-view）');
+    // D 形态：滚动容器收敛到 .tm-view，卡片本体不滚（段条钉底不随滚）
+    assert.match(html, /\.tm-view\s*\{[^}]*overflow-y:\s*auto/, '内容区内部滚动');
   });
 
-  test('渲染菜单树：普通/radio/checkbox/子菜单/分隔线', () => {
+  test('渲染菜单树：普通/radio/checkbox/分隔线（D 形态 hasSubmenu 父项平铺不下钻）', () => {
     assert.match(html, /node\.type === 'separator'/);
     assert.match(html, /node\.type === 'checkbox'/);
     assert.match(html, /node\.type === 'radio'/);
-    assert.match(html, /node\.hasSubmenu/, '子菜单展开');
+    // D 形态：hasSubmenu 父项不再生成下钻分支（子选项已在同层平铺），
+    // 但父项标签行仍需渲染 —— 注释中保留 hasSubmenu 语义说明供审计
+    assert.match(html, /hasSubmenu 的父项（语言\/隐藏模式\/桌宠大小…）只是分组标签行/,
+      'hasSubmenu 父项平铺语义保留（不下钻注释口径）');
     assert.match(html, /node\.action/);
   });
 
@@ -117,41 +121,45 @@ describe('统一托盘菜单浮窗渲染层（tray-menu.html）', () => {
     assert.match(html, /n\.type === 'separator'\) return/, '原分隔线由分组边界取代');
   });
 
-  test('侧飞展开：分组头点开右侧子面板，主列表不内嵌撑高', () => {
-    assert.match(html, /function renderGroup\(node\)/, '分组渲染函数');
+  test('D 形态分段控件：段条切层取代侧飞子面板（卡片单列 view+seg）', () => {
+    assert.match(html, /function renderGroup\(node\)/, '分组兼容渲染函数保留（段条切层语义）');
     assert.match(html, /node\.type === 'group'\) return renderGroup\(node\)/, 'group 节点走分组渲染');
-    assert.match(html, /class="card" id="card"/, '主列表容器');
-    assert.match(html, /class="subpanel" id="subpanel" hidden/, '侧飞子面板默认隐藏');
-    assert.match(html, /panelStack = \[\{ label: node\.label, children: node\.children/, '点分组压入面板栈');
-    assert.match(html, /function renderPanel\(\)/, '子面板渲染函数');
+    assert.match(html, /class="card" id="card"/, '卡片容器');
+    assert.match(html, /class="tm-view" id="view"/, '内容区 view（D 形态）');
+    assert.match(html, /class="tm-seg" id="seg"/, '段条 seg（D 形态，取代 subpanel）');
+    assert.doesNotMatch(html, /subpanel/, '侧飞子面板整体退役');
     assert.doesNotMatch(html, /kids\.style\.display = node\.open/, '不再内嵌下展撑高主列表');
-    assert.match(html, /active-group/, '当前分组高亮');
+    assert.match(html, /function syncSegStates\(\)/, '段条两态同步（active/preview）');
   });
 
-  test('侧飞下钻与返回：hasSubmenu 压栈、back 弹栈、Esc 逐层收起', () => {
-    assert.match(html, /panelStack\.push\(\{ label: node\.label, children: node\.children/, '子菜单下钻');
-    assert.match(html, /panelStack\.pop\(\)/, '返回弹栈');
-    assert.match(html, /back-text|\\u2039 返回/, '返回按钮');
-    assert.match(html, /if \(panelStack\.length\) \{ panelStack\.pop\(\); renderPanel\(\); measure\(\); \}/, 'Esc 先收起子面板');
+  test('D 形态切层与 Esc：select(key, pin) 换层、Esc 回菜单层（已是菜单层才关窗）', () => {
+    assert.match(html, /function select\(key, pin\)/, '段切换函数');
+    assert.match(html, /pinnedKey = 'menu'/, 'Esc 先回菜单层');
+    assert.match(html, /else requestClose\(\)/, '已是菜单层才关窗');
   });
 
   test('内容尺寸实测回传：贴合内容 + 消除底部空白', () => {
     assert.match(html, /function measure\(\)/, '测量函数');
-    assert.match(html, /document\.body\.scrollWidth/, '实测宽');
-    assert.match(html, /document\.body\.scrollHeight/, '实测高');
+    // 2026-11-30 口径变更：body 底对齐（min-height:100vh）后 scrollHeight 恒 ≥ 窗口高，
+    // 改量卡片自身尺寸 + body padding。意图不变：实测内容尺寸贴合窗口。
+    assert.match(html, /card\.offsetWidth/, '实测宽（卡片自身 + body padding）');
+    assert.match(html, /card\.offsetHeight/, '实测高（卡片自身 + body padding）');
+    assert.doesNotMatch(html, /document\.body\.scrollHeight/,
+      '禁止用 body.scrollHeight 做内容高（底对齐后自锁，窗口缩不回）');
     assert.match(html, /ipcRenderer\.send\('tray-menu:resize'/, '回传主进程收缩窗口');
     assert.match(html, /requestAnimationFrame/, '布局后测量');
   });
 
-  test('二级菜单左展：主列表右缘贴托盘不位移（row-reverse + 左向箭头）', () => {
-    assert.match(html, /display:\s*inline-flex;\s*flex-direction:\s*row-reverse/,
-      'flex 主轴反转：subpanel 视觉在左、card 在右，窗口右缘锚定使 card 坐标恒定');
-    assert.match(html, /<div class="card" id="card"><\/div>\s*<div class="subpanel" id="subpanel"/,
-      'DOM 顺序仍是 card→subpanel，靠 row-reverse 反转视觉（右缘 = card 右缘不漂移）');
-    assert.match(html, /caret\.textContent = '\\u25C4'/,
-      '分组头与子菜单项展开箭头朝左，与向左弹出的二级面板方向一致');
+  test('D 形态单列布局：卡片 flex column 段条钉底，右缘恒贴托盘不位移', () => {
+    // D 形态（2026-11-27 小M拍板）：双栏 row-reverse 退役，卡片单列
+    // flex column（view 上、seg 钉底），窗口仍右缘+底边锚定托盘 → 坐标恒定。
+    assert.match(html, /\.card\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/,
+      '卡片单列：内容区在上、段条钉底，窗口底边锚定不变 → 段条屏幕位置恒定');
+    assert.match(html, /<div class="card" id="card">[\s\S]*?<div class="tm-view" id="view">[\s\S]*?<div class="tm-seg" id="seg">/,
+      'DOM 顺序 card→view→seg（段条 DOM 末位=钉底）；旧 card→subpanel 双栏 DOM 退役');
+    assert.doesNotMatch(html, /row-reverse/, '双栏 row-reverse 布局退役');
     assert.doesNotMatch(html, /caret\.textContent = '\\u25B6'/,
-      '不得残留朝右箭头（与左展方向矛盾）');
+      '不得残留朝右箭头（旧二级展开方向）');
   });
 
   test('透明度两条滑块合并进同一分组（regex 匹配两入口 label）', () => {

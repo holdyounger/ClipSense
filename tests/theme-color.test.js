@@ -204,7 +204,8 @@ describe('托盘主题色选择器（tray-menu.html 真实执行）', () => {
     const out = api.compose([
       { label: '显示/隐藏' }, { label: '主题色…', type: 'theme' }, { label: '退出' },
     ]);
-    const win = out.find((n) => n.type === 'group' && n.key === 'window');
+    // D 形态：compose 返回四桶对象（front/groups/tail/rest），分组在 groups 桶
+    const win = (out.groups || []).find((n) => n.type === 'group' && n.key === 'window');
     assert.ok(win, '应有窗口与界面分组');
     assert.strictEqual(win.children[0].label, '主题色…');
   });

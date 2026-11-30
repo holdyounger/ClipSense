@@ -67,7 +67,7 @@ interface IndexMainWindow {
   setPosition: (x: number, y: number) => void;
   setBounds: (bounds: IndexBounds) => void;
   setMinimumSize: (minWidth: number, minHeight: number) => void;
-  setIgnoreMouseEvents: (ignore: boolean) => void;
+  setIgnoreMouseEvents: (ignore: boolean, opts?: { forward?: boolean }) => void;
   isFocused: () => boolean;
   blur: () => void;
   setVisibleOnAllWorkspaces: (visible: boolean, options?: { visibleOnFullScreen?: boolean }) => void;
@@ -101,6 +101,7 @@ interface MenuWindowWindow {
   getBounds: () => { x: number; y: number; width: number; height: number };
   setBounds: (b: { x: number; y: number; width: number; height: number }) => void;
   setPosition: (x: number, y: number) => void;
+  setIgnoreMouseEvents: (ignore: boolean, opts?: { forward?: boolean }) => void;
   center: () => void;
   loadFile: (filePath: string) => unknown;
   /** 窗口级事件（blur 失焦隐藏用） */
@@ -115,6 +116,10 @@ interface MenuWindowWindow {
     /** 2026-11-16 诊断强化：load 生命周期取证 */
     getURL: () => string;
     on: (event: string, listener: (...args: any[]) => void) => void;
+    /** 托盘菜单调试模式（2026-11-30）：DevTools 开关 + 存活判定（devtools-closed 事件经 on 订阅） */
+    openDevTools: (options?: { mode?: string }) => void;
+    closeDevTools: () => void;
+    devToolsWebContents?: { isDestroyed(): boolean };
   };
 }
 
@@ -397,6 +402,9 @@ class ClipboardSpikeApp {
   _petStageCreatedOnce: boolean = false; // 舞台是否曾创建（区分启动首次 vs 运行期切 pet，2026-11-04 Bug1）
   statsStore: InstanceType<typeof StatsModule.StatsStore> | null = null; // 统计与等级模块（2026-11-05 spec）
   _petDebugMode: boolean = false; // 桌宠调试模式（DevTools 开关，config 持久化）
+  /** 托盘菜单调试模式（2026-11-30 小M）：独立于 _petDebugMode —— 后者已被主面板/
+   *  桌宠两个调试项共用（勾一个另一个跟着变），第三个不再挂上去。config 键 trayMenuDebugMode。 */
+  _trayMenuDebugMode: boolean = false;
   /** 点击桌宠是否同时唤出主面板（2026-11-13 动作/窗口解耦开关）。
    *  缺省 false：单击桌宠只播反应动作，不弹主面板窗口。显式入口（Alt+V / 托盘 /
    *  贴边热区 / 右键「显示面板」）不受此开关影响；托盘可重新勾选恢复旧行为。 */
@@ -478,6 +486,13 @@ class ClipboardSpikeApp {
     if (process.platform === 'darwin') {
       this.mainWindow!.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
       this.mainWindow!.setAlwaysOnTop(true, 'floating');
+    } else if (process.platform === 'win32') {
+      // Windows：升到 screen-saver 级别（HWND_TOPMOST + WS_EX_TOOLWINDOW）——
+      // 默认 alwaysOnTop: true 只有 normal 级别，会被全屏应用/系统弹窗/其他
+      // screen-saver 级窗口挤到后面。主窗口已有 skipTaskbar:true，WS_EX_TOOLWINDOW
+      // 的"不占 Alt+Tab"副作用与既定语义一致，零额外代价。
+      // 桌宠窗口（pet-manager）早已用此级别，主面板和桌宠保持一致的置顶强度。
+      try { this.mainWindow!.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { /* 降级：保留构造器 alwaysOnTop: true */ }
     }
     // 2026-09-10 焦点模型回切：不再强制 NOACTIVATE——实机三轮验证不夺焦模型
     // 与搜索键盘交互（Ctrl+F/打字/输入法）根本冲突。双击粘贴的焦点恢复由
@@ -754,6 +769,29 @@ window.__clipSenseBarHover = function (on) {
         },
       },
       {
+        // 2026-11-30 小M：托盘菜单 DevTools —— 此前托盘菜单窗是调试盲区（无任何入口）。
+        // 独立状态 _trayMenuDebugMode（不复用 _petDebugMode）；仅 start:dev 可见。
+        // 配套：DevTools 打开时托盘菜单窗 blur 不隐藏（见 _showTrayMenu 的 blur 处理器），
+        // 否则点 DevTools 窗口菜单即消失，开关失去意义。
+        label: '调试模式（托盘菜单 DevTools）',
+        visible: this._debugAllowed(),
+        type: 'checkbox',
+        checked: this._trayMenuDebugMode,
+        click: (menuItem: { checked: boolean }) => {
+          this._trayMenuDebugMode = menuItem.checked;
+          try { this.storage._writeConfig({ trayMenuDebugMode: menuItem.checked }); } catch (_) { }
+          const tw = this.trayMenuWindow;
+          if (!tw || tw.isDestroyed()) return;
+          if (menuItem.checked) {
+            tw.webContents.openDevTools({ mode: 'detach' });
+            _modDiag('[TrayMenu] DevTools opened (tray debug toggle)');
+          } else {
+            try { tw.webContents.closeDevTools(); } catch (_) { }
+            _modDiag('[TrayMenu] DevTools closed (tray debug toggle)');
+          }
+        },
+      },
+      {
         label: '关于 ClipSense',
         click: () => this._showAboutDialog(),
       },
@@ -813,6 +851,17 @@ window.__clipSenseBarHover = function (on) {
    *  杜绝 npm start（未设 NODE_ENV）也冒出调试入口。 */
   _debugAllowed(): boolean {
     return isDebugMenuAllowed(app.isPackaged, process.env.NODE_ENV);
+  }
+
+  /** 托盘菜单 DevTools 是否实际打开（2026-11-30）：blur 让位的唯一依据。
+   *  用 devToolsWebContents 存活判定而非布尔开关 —— 开关只反映勾选态，
+   *  DevTools 可被用户直接关窗（devtools-closed 才复位，存在时序差）；
+   *  capturePage 判定不可靠（主面板 F12 同法已踩过）。 */
+  _trayMenuDevToolsOpen(): boolean {
+    const win = this.trayMenuWindow;
+    if (!win || win.isDestroyed()) return false;
+    const dt = win.webContents.devToolsWebContents;
+    return !!(dt && !dt.isDestroyed());
   }
 
   /** 托盘桌宠专属项可见性（2026-11-16 小M）：仅 pet 模式；edge/hidden 收敛掉。 */
@@ -910,11 +959,36 @@ window.__clipSenseBarHover = function (on) {
           nodeIntegration: true,
           contextIsolation: false,
           sandbox: false,
+          // 隐藏态 rAF 必须活着：弹出链依赖渲染层隐藏时实测内容（tray-menu:resize）。
+          // 曾 show→hide 过的窗页面会转 hidden，默认节流冻结 rAF → measure() 永不执行
+          // → 第二次右击永不弹出（2026-11-27 实机复现）。与主面板同口径。
+          backgroundThrottling: false,
         },
       });
       win.loadFile(path.join(__dirname, '../renderer/tray-menu.html'));
+      // blur 隐藏时重置穿透（渲染层可能停在 ignore=true；残留会让下次弹窗整体点不动）
+      // 21:36 修复：合并重复注册的两个 blur 监听（一个带穿透重置一个裸 hide），
+      // 重复注册虽不致错但属脏代码；保留带重置的这一个。
+      // 11-30 调试模式让位：托盘菜单 DevTools 打开时，焦点会移到 DevTools 窗口 →
+      // 触发 blur；若照常 hide，用户一点 DevTools 菜单就消失，开关失去意义。
+      // 判定走 _trayMenuDevToolsOpen()（DevTools 实际存活），非布尔勾选态。
+      win.on('blur', () => {
+        if (win.isDestroyed()) return;
+        try { win.setIgnoreMouseEvents(false, { forward: true }); } catch (_) { }
+        if (this._trayMenuDevToolsOpen()) return; // DevTools 打开中：保持菜单可见
+        win.hide();
+      });
+      // DevTools 被直接关窗（非经托盘开关）：开关复位 + 收起菜单。此时焦点多在已关闭的
+      // DevTools 上，不会再触发 blur，不主动收起菜单会残留在屏幕上。
+      win.webContents.on('devtools-closed', () => {
+        if (this._trayMenuDebugMode) {
+          this._trayMenuDebugMode = false;
+          try { this.storage._writeConfig({ trayMenuDebugMode: false }); } catch (_) { }
+          _modDiag('[TrayMenu] DevTools closed directly; debug toggle reset');
+        }
+        if (!win.isDestroyed()) win.hide();
+      });
       win.on('closed', () => { this.trayMenuWindow = null; });
-      win.on('blur', () => { if (!win.isDestroyed()) win.hide(); });
       this.trayMenuWindow = win;
     }
     const win = this.trayMenuWindow!;
@@ -924,13 +998,14 @@ window.__clipSenseBarHover = function (on) {
       passthrough: this._getPassthroughOpacity() ?? 0.5,
       themeColor: this._getThemeColor(),
       themePresets: THEME_PRESETS,
+      backgroundPattern: this._getBackgroundPattern(),
     };
     const deliver = () => { if (!win.isDestroyed()) win.webContents.send('tray-menu:init', payload); };
     if (win.webContents.isLoading()) win.webContents.once('did-finish-load', deliver);
     else deliver();
-    this._positionTrayPopup(win);
-    win.show();
-    win.focus();
+    if (win.isVisible()) win.focus();
+    // Hidden windows are shown only after tray-menu:resize measures content,
+    // applies final bounds and renderer acknowledges tray-menu:measured.
   }
 
   /** 计算托盘浮窗目标坐标（纯计算，无窗口副作用）：以托盘图标矩形为锚点，贴图标上方弹出；
@@ -981,20 +1056,58 @@ window.__clipSenseBarHover = function (on) {
     win.setPosition(x, y);
   }
 
-  /** 渲染层实测内容尺寸后回传（2026-11-16）：贴合内容收缩窗口 + 重新定位，
-   *  消除固定高造成的底部空白。带上限保护，异常值忽略，同尺寸幂等。 */
+  /** 渲染层实测内容尺寸后回传（2026-11-16）。2026-11-30 切层闪烁根治：
+   *  透明无边框窗在「可见态」调 setBounds 会触发 DWM 表面重分配 —— 整窗闪一下。
+   *  这是同项目边缘触发条已验证的结论（见 initTrigger 固定 24px 注释）：物理窗口
+   *  尺寸一次定死、动画全程零 resize。故本方法改为：
+   *   - 隐藏态（首次弹出握手）：窗口物理尺寸一次定死为「最大层高度」——取 660
+   *     （二级双选择器内容 ~640 + 内边距）或所在显示器工作区可用高，取较小值；
+   *     底边锚定托盘，setBounds 一生只在此发生。
+   *   - 可见态（切层）：完全忽略 resize，**不调 setBounds**。切层内容高度变化由
+   *     渲染层 CSS height tween 在固定窗口内消化，卡片底对齐 → 段条钉底不漂移。
+   *  为什么固定最大高而非首次层高：固定首次层高（菜单层 ~213）会让高内容层
+   *  （界面层 ~656）被迫内部滚动，是明显退化；固定 660 后矮层顶部是大块透明区，
+   *  但透明区用户不可见且已实现点击穿透（ignore-mouse），观感等价贴合内容。
+   *  异常尺寸忽略保留。 */
   _resizeTrayPopup(w: unknown, h: unknown): void {
     const win = this.trayMenuWindow;
     if (!win || win.isDestroyed()) return;
     if (typeof w !== 'number' || !Number.isFinite(w) || typeof h !== 'number' || !Number.isFinite(h)) return;
     const width = Math.max(240, Math.min(560, Math.round(w)));
-    const height = Math.max(160, Math.min(560, Math.round(h)));
     const b = win.getBounds();
-    if (b.width === width && b.height === height) return;
-    // 抖动修复：用「新尺寸」先算好目标坐标，新尺寸 + 新坐标在单次 setBounds 里一起落地。
-    // 透明窗只触发一次几何变更/表面重分配，不再「旧坐标扩张 → 再左移对齐」两跳。
-    const { x, y } = this._computeTrayPopupRect(width, height);
-    win.setBounds({ x, y, width, height });
+    if (!win.isVisible()) {
+      // 首次弹出 / 重新弹出（隐藏态）：物理尺寸一次定死为最大层高，底边锚定托盘。
+      const height = this._trayPopupFixedHeight();
+      if (b.width !== width || b.height !== height) {
+        const { x, y } = this._computeTrayPopupRect(width, height);
+        win.setBounds({ x, y, width, height });
+      } else {
+        this._positionTrayPopup(win);
+      }
+      win.webContents.send('tray-menu:measured', { width, height });
+      return;
+    }
+    // 可见态：切层 resize 一律忽略，零 setBounds = 零 DWM 重分配 = 零整窗闪烁。
+    // 内容高度增/减由渲染层 tweenViewHeight（CSS height transition，GPU 合成）在
+    // 固定窗口内完成；body flex-end 底对齐让卡片贴窗口底 → 段条屏幕位置恒定。
+  }
+
+  /** 托盘菜单浮窗固定物理高度（切层零 resize 的前提）：
+   *  取内容上限 660 与所在显示器工作区可用高的较小值，避免小屏下窗口越屏。
+   *  低于 160 时兜底 160（与 _resizeTrayPopup 原 clamp 口径一致）。 */
+  _trayPopupFixedHeight(): number {
+    const CAP = 660; // 二级双选择器内联内容 ~640 + 内边距
+    let usable = CAP;
+    try {
+      const tb = this.tray && !this.tray.isDestroyed() ? this.tray.getBounds() : null;
+      const anchor = (tb && tb.width > 0)
+        ? { x: Math.round(tb.x + tb.width / 2), y: Math.round(tb.y + tb.height / 2), width: 1, height: 1 }
+        : { x: 0, y: 0, width: 1, height: 1 };
+      const d = screen.getDisplayMatching(anchor);
+      const wa = d && d.workArea ? d.workArea : screen.getPrimaryDisplay().workArea;
+      if (wa && wa.height > 0) usable = Math.floor(wa.height) - 24; // 任务栏/边距留白
+    } catch (_) { /* 取显示器失败：保留 660 上限 */ }
+    return Math.max(160, Math.min(CAP, usable));
   }
 
   /** 形象工坊窗口：居中显示于锚点所在显示器工作区，clamp 防越屏。
@@ -2793,6 +2906,29 @@ window.__clipSenseBarHover = function (on) {
     ipcMain.on('tray-menu:resize', (_event: unknown, size: { width: number; height: number }) => {
       if (size) this._resizeTrayPopup(size.width, size.height);
     });
+    ipcMain.on('tray-menu:show-measured', () => {
+      const win = this.trayMenuWindow;
+      if (win && !win.isDestroyed() && !win.isVisible()) {
+        // 2026-11-27 小M：弹窗被主面板遮挡 —— 托盘浮窗未设置顶，普通 z 序排在
+        // 主面板之后；show() 后钉 screen-saver 带 + moveTop，保证盖过一切普通窗口
+        // （含刚交互过的主面板）。与桌宠舞台/菜单窗同带位体系。
+        win.setAlwaysOnTop(true, 'screen-saver');
+        win.show();
+        win.focus();
+        win.moveTop();
+      }
+    });
+    // 透明区域动态穿透（2026-11-27）：透明窗 alpha-0 区域在 Windows 下不保证点击穿透，
+    // 二级底对齐后窗体仍大于内容包络。渲染层 pointermove + elementFromPoint 判定
+    // 命中：透明区发 ignore=true 整窗穿透（鼠标事件落回下层应用），进入卡片发
+    // ignore=false 恢复交互。窗在即接受指令，不在「显示时强制重置为不穿透」——
+    // hide 前渲染层可能停在 ignore=true，残留会让下次弹窗整体点不动。
+    ipcMain.on('tray-menu:ignore-mouse', (_event: unknown, ignore: unknown) => {
+      const win = this.trayMenuWindow;
+      if (!win || win.isDestroyed()) return;
+      if (typeof ignore !== 'boolean') return;
+      try { win.setIgnoreMouseEvents(ignore, { forward: true }); } catch (_) { /* 竞态静默 */ }
+    });
     // 菜单内嵌滑块读取当前两档值（init 亦推送，invoke 供渲染层主动对账）
     ipcMain.handle('opacity:get', () => ({
       pinned: this._getPinnedOpacity() ?? 0.6,
@@ -3440,6 +3576,10 @@ window.__clipSenseBarHover = function (on) {
       // 又退回「点一下就弹主面板 + 桌宠被遮半截」的旧行为。
       this._petClickSummon = cfg.petClickSummon === true;
       this._petDebugMode = cfg.petDebugMode === true;
+      // 托盘菜单调试模式不跨重启恢复：窗口是懒创建的，上次勾选≠本次 DevTools 已开；
+      // 且 blur 让位判定走「DevTools 实际是否打开」(_trayMenuDevToolsOpen)，布尔开关
+      // 只反映勾选态。若在此恢复为 true 会出现「显示已勾选但 DevTools 没开」的脱节。
+      this._trayMenuDebugMode = false;
     } catch (_) { /* 读配置失败保持缺省值 */ }
     // 启动审计：把两个窗口弹出相关开关的落地值写进诊断日志，避免「改了但没生效」
     // 只能靠肉眼猜（2026-11-13 复现：config 缺键 + 缺省 true 导致开关形同虚设）。
