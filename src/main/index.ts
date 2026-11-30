@@ -454,6 +454,11 @@ class ClipboardSpikeApp {
   _petCtxPollId: ReturnType<typeof setInterval> | null = null;
   menuWindow: MenuWindowWindow | null = null; // 互动二级菜单独立窗（2026-11-15 L3 pet-menu-window，懒创建）
   trayMenuWindow: MenuWindowWindow | null = null; // 统一托盘菜单浮窗（2026-11-16，懒创建单例，含透明度滑块）
+  /** 托盘浮窗 z-order 保活定时器（2026-11-30）：仅 show→hide 会话期持有 */
+  _trayMenuTopKeepId: ReturnType<typeof setInterval> | null = null;
+  /** 隐藏期拒绝陈旧显示请求（2026-11-30「Esc 关窗后又弹出」）：
+   *  hide 置位、下一次显式 _showTrayMenu() 清零；在途 measured 无法把窗复活。 */
+  _trayMenuShowSuppressed: boolean = false;
   skillsWindow: MenuWindowWindow | null = null; // 形象工坊：Skills 预览 + 多平台导入浮窗（2026-11-18，懒创建单例）
   _menuShownAt: number = 0;
   _menuWinPollId: ReturnType<typeof setInterval> | null = null; // 菜单窗出界关闭轮询（2026-11-16 主进程接管）
@@ -1060,16 +1065,31 @@ window.__clipSenseBarHover = function (on) {
         }
         if (!win.isDestroyed()) win.hide();
       });
-      win.on('closed', () => { this.trayMenuWindow = null; });
+      // z-order 保活：show 起表、hide/closed 停表（所有隐藏路径都触发 'hide'，统一收口）
+      win.on('show', () => this._startTrayMenuTopKeep());
+      win.on('hide', () => {
+        this._stopTrayMenuTopKeep();
+        this._trayMenuShowSuppressed = true; // 关窗后封锁在途 measured → show-measured 复活链
+      });
+      win.on('closed', () => {
+        this._stopTrayMenuTopKeep();
+        this._trayMenuShowSuppressed = true;
+        this.trayMenuWindow = null;
+      });
       this.trayMenuWindow = win;
     }
     const win = this.trayMenuWindow!;
+    // 用户显式请求弹出：解锁显示通道（hide 时置位，防止上一轮在途测量把窗复活）
+    this._trayMenuShowSuppressed = false;
     const payload = {
       items: this._serializeTrayTemplate(),
       pinned: this._getPinnedOpacity() ?? 0.6,
       passthrough: this._getPassthroughOpacity() ?? 0.5,
       themeColor: this._getThemeColor(),
       themePresets: THEME_PRESETS,
+      themeAuto: this._getThemeAutoConfig(),
+      autoSchemes: AUTO_SCHEMES,
+      autoIntervals: INTERVAL_PRESETS,
       backgroundPattern: this._getBackgroundPattern(),
     };
     const deliver = () => { if (!win.isDestroyed()) win.webContents.send('tray-menu:init', payload); };
@@ -1078,6 +1098,28 @@ window.__clipSenseBarHover = function (on) {
     if (win.isVisible()) win.focus();
     // Hidden windows are shown only after tray-menu:resize measures content,
     // applies final bounds and renderer acknowledges tray-menu:measured.
+  }
+
+  /** 托盘浮窗 z-order 保活（2026-11-30 小M「弹窗被主界面挡住」）。
+   *  根因：主面板与托盘浮窗同处 screen-saver 置顶带，带内按「最后 moveTop 者在上」
+   *  排序。主面板在 focus-search(2881)、桌宠自愈等路径会 moveTop；浮窗原先只在
+   *  show-measured 首帧 moveTop 一次，之后主面板再顶就把浮窗盖住，且无恢复机制。
+   *  解法：对齐桌宠菜单窗的既有保活口径（1842 行 120ms moveTop）——浮窗可见期
+   *  每 120ms 重申一次 z 序，hide/closed/before-quit 停表。moveTop 不改几何，
+   *  不触发 DWM 表面重分配，零闪烁代价。 */
+  _startTrayMenuTopKeep(): void {
+    this._stopTrayMenuTopKeep();
+    this._trayMenuTopKeepId = setInterval(() => {
+      const w = this.trayMenuWindow;
+      if (!w || w.isDestroyed() || !w.isVisible()) { this._stopTrayMenuTopKeep(); return; }
+      try { w.moveTop(); } catch (_) { /* 销毁竞态静默 */ }
+    }, 120);
+  }
+  _stopTrayMenuTopKeep(): void {
+    if (this._trayMenuTopKeepId !== null) {
+      clearInterval(this._trayMenuTopKeepId);
+      this._trayMenuTopKeepId = null;
+    }
   }
 
   /** 计算托盘浮窗目标坐标（纯计算，无窗口副作用）：以托盘图标矩形为锚点，贴图标上方弹出；
@@ -1156,7 +1198,9 @@ window.__clipSenseBarHover = function (on) {
       } else {
         this._positionTrayPopup(win);
       }
-      win.webContents.send('tray-menu:measured', { width, height });
+      // 隐藏期不回 measured：陈旧应答只会让渲染层重播 pop-in + 回发 show-measured。
+      // 下一次 _showTrayMenu() 解锁后，新的 init→resize 握手会正常送达。
+      if (!this._trayMenuShowSuppressed) win.webContents.send('tray-menu:measured', { width, height });
       return;
     }
     // 可见态：切层 resize 一律忽略，零 setBounds = 零 DWM 重分配 = 零整窗闪烁。
@@ -3022,6 +3066,8 @@ window.__clipSenseBarHover = function (on) {
       if (size) this._resizeTrayPopup(size.width, size.height);
     });
     ipcMain.on('tray-menu:show-measured', () => {
+      // 隐藏期的最后一道闸：即使渲染层残留的 in-flight 消息侥幸到达，也不许复活。
+      if (this._trayMenuShowSuppressed) return;
       const win = this.trayMenuWindow;
       if (win && !win.isDestroyed() && !win.isVisible()) {
         // 2026-11-27 小M：弹窗被主面板遮挡 —— 托盘浮窗未设置顶，普通 z 序排在

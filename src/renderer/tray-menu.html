@@ -6,7 +6,7 @@
      可点项带 action id，点击经 tray-menu:action 回传主进程查表执行原 click 逻辑（零重写）。
      2026-11-27 D 形态分段控件（小M 拍板，demo/tray-menu-ux-demos.html demoD 验收后实装）：
      一二级交互改为分段控件切层 —— 卡片单列 flex column（内容区 view 在上、分段条 seg 钉底），
-     段条 5 段（菜单/透明度/界面/桌宠/系统）+ 退出段；悬停 300ms 预览（previewKey，不锁定）、
+     段条 5 段（菜单/透明度/界面/桌宠/系统）+ 退出动作键（11-30 小M：点即退出，非导航层）；悬停 300ms 预览（previewKey，不锁定）、
      进入内容区升格锁定（previewKey→pinnedKey）、离开 250ms 回弹锁定层、点击直接锁定；
      键盘 ←→ 循环切层锁定 + 焦点跟随、Escape 回菜单层（已是菜单层才关窗）。
      窗口仍底边锚定托盘（主进程 _computeTrayPopupRect 不改）→ 段条屏幕位置恒定；
@@ -636,8 +636,21 @@
   function resetMeasureCache() { lastSent.w = -1; lastSent.h = -1; }
 
   let measureTimers = null;
+  // 单活实例：新 measure / 关窗都先撤销上一组 rAF + 两级补测。
+  // 11-30「Esc 关窗后又被弹回」：关窗后残留的 400ms 补测仍会发 resize，
+  // 主进程隐藏态回 measured → 渲染层回发 show-measured → 浮窗复活。
+  function cancelMeasureTimers() {
+    if (!measureTimers) return;
+    // 存在性守卫：vm 沙箱可只桩 rAF，不提供 cancelAnimationFrame。
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(measureTimers.raf);
+    clearTimeout(measureTimers.t1);
+    clearTimeout(measureTimers.t2);
+    measureTimers = null;
+  }
   function measure() {
     const send = function () {
+      // 关窗流程中的补测一律不发：隐藏态 resize 是「复活链」的第一环。
+      if (closing) return;
       // 口径 = 卡片自身尺寸 + body 上下 padding（2026-11-30 底对齐配套）：
       // body 已 min-height:100vh + justify-content:flex-end（过渡帧底边稳定），
       // 其 scrollHeight 恒 ≥ 窗口高，不能再作内容高度来源（会自锁缩不回去）。
@@ -674,12 +687,7 @@
     };
     // 11-28 小M「切换卡顿」：每次 measure 新起一组定时器，快速悬停切层时多个 400ms
     // 补测叠加触发重排。改为单活实例：新 measure 取消上一组定时器，只会有一组在跑。
-    if (measureTimers) {
-      // 存在性守卫：与 requestAnimationFrame 成对的宿主才有（vm 沙箱可只桩 rAF）。
-      // raf 回调内有 done 闸门，即便没取消也只是空跑一次，不影响正确性。
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(measureTimers.raf);
-      clearTimeout(measureTimers.t1); clearTimeout(measureTimers.t2);
-    }
+    cancelMeasureTimers();
     let done = false;
     const once = function () { if (done) return; done = true; send(); };
     measureTimers = {
@@ -889,6 +897,8 @@
   function requestClose() {
     if (closing) return;
     closing = true;
+    // 撤销在途测量（rAF/120ms/400ms）：淡出期间任何一支回灌 resize 都会让窗复活。
+    cancelMeasureTimers();
     if (card.classList) { card.classList.remove('pop-in'); card.classList.add('pop-out'); }
     setTimeout(function () { ipcRenderer.send('tray-menu:close'); }, 120);
   }
@@ -1372,6 +1382,8 @@
 
   ipcRenderer.on('tray-menu:init', function (_e, cfg) { render(cfg); });
   ipcRenderer.on('tray-menu:measured', function () {
+    // 关窗链路仍在途的陈旧应答：不重播入场动画、更不回发 show-measured（否则 Esc 关的窗又弹出）。
+    if (closing) return;
     // Main process has fitted the first measured size and placed the popup; show now without a second jump.
     // 弹出过渡：主进程随即 show()，动画类此刻挂上，首帧即从透明/缩放态展开。
     if (card.classList) { card.classList.remove('pop-out'); card.classList.add('pop-in'); }

@@ -76,18 +76,18 @@ describe('托盘菜单 D 分段控件几何模型', () => {
     assert.match(html, /pinnedKey = previewKey/, '升格语义：pinnedKey ← previewKey');
   });
 
-  test('GEO-08c：键盘可达——←→ 循环切层锁定+焦点跟随、Escape 回菜单层、焦点环', () => {
+  test('GEO-08c：键盘可达——←→ 循环切层锁定+焦点跟随、Escape 任何层直接关窗、焦点环', () => {
     const html = read('src/renderer/tray-menu.html');
     // 契约⑤
     assert.match(html, /e\.key === 'ArrowRight' \|\| e\.key === 'ArrowLeft'/, '段条 ←→ 键盘导航');
     assert.match(html, /n\.b\.focus\(\)/, '切层后焦点跟随目标段');
     assert.match(html, /focus-visible/, 'focus-visible 品牌色焦点环');
-    // Esc 语义升级：有段切换 → 回菜单层；已是菜单层 → requestClose()
-    const escIdx = html.indexOf("e.key === 'Escape'");
-    assert.ok(escIdx >= 0, 'Escape 处理必须存在');
-    const escBlock = html.slice(escIdx, escIdx + 400);
-    assert.match(escBlock, /pinnedKey\s*=\s*'menu'/, 'Escape 必须先回菜单层（D 形态语义）');
-    assert.match(escBlock, /requestClose\(\)/, '已是菜单层时 Escape 才关闭浮窗');
+    // 2026-11-30：旧「非菜单层 Esc 先回菜单层」在界面层按 Esc 关不掉，改为任何层直接关窗。
+    // 三处 Escape 分支（段条导航键、退出键、document）都必须直接 requestClose。
+    const escCloseBlocks = html.match(/e\.key === 'Escape'[\s\S]{0,260}?requestClose\(\)/g) || [];
+    assert.ok(escCloseBlocks.length >= 2, '段条键与 document 的 Escape 分支都应直接 requestClose');
+    assert.match(html, /if \(e\.key !== 'Escape'\) return;[\s\S]{0,120}?requestClose\(\)/, '退出键 Escape 也直接关窗');
+    assert.doesNotMatch(html, /Escape[\s\S]{0,200}?else\s*\{\s*pinnedKey = 'menu'/, '不得保留非菜单层仅回菜单层语义');
   });
 
   test('GEO-08d：visibilitychange 清预览定时器（页面隐藏不重填 DOM）', () => {
