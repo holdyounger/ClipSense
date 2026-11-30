@@ -8,3 +8,13 @@
  * 也不含本文件（index.js 非 *.test.js）→ 红灯组永不进全量门禁。
  */
 require('./pet-menu-window.red.test.js');
+require('./theme-border-title.red.test.js');
+require('./background-pattern.red.test.js');
+require('./tray-popup-anchor.red.test.js');
+require('./tray-submenu-geometry.red.test.js');
+require('./tray-height-pin.red.test.js');
+require('./tray-flicker-single-resize.red.test.js');
+require('./tray-menu-handshake.red.test.js');
+require('./tray-menu-debug-toggle.red.test.js');
+require('./preview-ipc.red.test.js');
+require('./lightbox-render.red.test.js');

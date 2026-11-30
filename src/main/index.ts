@@ -252,6 +252,42 @@ if (process.platform === 'darwin') {
 // if (process.platform === 'darwin') {
 //   app.commandLine.appendSwitch('disable-gpu');
 // }
+// ==================== Windows 控制台编码：强制 UTF-8 ====================
+// 根因：Node.js 在 Windows 上对管道（非 TTY）输出默认使用系统 ANSI 代码页
+//       （中文 Windows = GBK/CP936），但 Git Bash MINGW64 / Windows Terminal
+//       期待 UTF-8 → GBK 字节被 UTF-8 终端解读 = 中文乱码。
+//       真实控制台句柄用 WriteConsoleW 无此问题，只有被管道化时才触发。
+// 修复：SetConsoleOutputCP(65001) + 管道输出兜底重编码，全部 try/catch 降级。
+if (process.platform === 'win32') {
+  try {
+    const koffi = require('koffi');
+    const kernel32 = koffi.load('kernel32.dll');
+    const SetConsoleOutputCP = kernel32.func('bool __stdcall SetConsoleOutputCP(uint codePage)');
+    SetConsoleOutputCP(65001); // 65001 = UTF-8（仅当本进程持有真实控制台句柄时生效）
+  } catch (_) {
+    try { require('child_process').spawnSync('chcp', ['65001'], { stdio: 'ignore', windowsHide: true, shell: true }); } catch (__) {}
+  }
+  // 兜底：Git Bash / 管道场景下 stdout 不是真实控制台（isTTY=false），
+  // SetConsoleOutputCP 不影响它。此时 Node.js 仍用 GBK 编码写字符串
+  // （Node 内部按 GetConsoleOutputCP 选编码）→ 拦截 write 强制 UTF-8 Buffer。
+  // 真实控制台 TTY 场景（cmd.exe / PowerShell + Windows Terminal）不加 wrapper——
+  // Node 用 WriteConsoleW 处理 UTF-16 字符串，wrapper 会把它搞成 Buffer。
+  if (!process.stdout.isTTY) {
+    const _origWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: any, ...rest: any[]): any => {
+      if (typeof chunk === 'string') chunk = Buffer.from(chunk, 'utf8');
+      return _origWrite(chunk, ...rest);
+    }) as typeof process.stdout.write;
+  }
+  if (!process.stderr.isTTY) {
+    const _origWriteErr = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: any, ...rest: any[]): any => {
+      if (typeof chunk === 'string') chunk = Buffer.from(chunk, 'utf8');
+      return _origWriteErr(chunk, ...rest);
+    }) as typeof process.stderr.write;
+  }
+}
+
 const fs = require('fs');
 const path = require('path');
 const { fileURLToPath } = require('url');

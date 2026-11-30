@@ -11,14 +11,17 @@
  * 断言面 1 → WIN-02 / WIN-M2 / WIN-R1 / WIN-R2 / WIN-E2（menuWindow BrowserWindow 规格）
  * 断言面 2 → WIN-M1 / WIN-M5 / WIN-M8 / WIN-M9（三通道注册）
  * 断言面 3 → WIN-M1 / WIN-08（渲染层 pet-menu:show + menu-window.html 资产）
- * 断言面 4 → WIN-02（dist 产物 5 叶 DOM）
+ * 断言面 4 → WIN-02（src+dist 产物 interact 7 叶 DOM）
  *
  * 口径依据：
- * - 菜单窗规格 260×260：spec §4.1（固定 DIP 不随 scale）+ plan T1
+ * - 菜单窗动态环自适应（v14.3 现行，2026-11-16 落地）：创建初始 240×240 占位，
+ *   显示时按环半径动态 setBounds——mW = Math.round(2*(radius+78))，radius=105*scale+32
+ *   （_computeMenuLayout，2026-11-15 spec §4.1 固定 260 口径已被 v14.3 推翻）
  * - 窗口选项：plan T1 原文（transparent, frame:false, alwaysOnTop 'screen-saver',
  *   skipTaskbar, focusable:false, resizable:false, show:false）
  * - 三通道：plan T3（pet-menu:show/action/close）
- * - 5 叶：webm 互动叶 click/hover/song/light/heart（pet-stage.html L671-677 现值）
+ * - 7 叶：interact 叶 back/p1/p2/p3/p4/p5/light0song（menu-window.html MENUS.interact 现值，
+ *   旧 webm 5 叶 click/hover/song/light/heart 口径已被 v14.3 环形悬浮叶推翻）
  * - 静态断言（源码/产物 grep），非运行时 e2e——真窗口径 e2e 属 P5 验证轮（WIN-R4 红线）
  */
 const { test, describe } = require('node:test');
@@ -39,7 +42,7 @@ function readOrNull(p, label) {
   return fs.readFileSync(p, 'utf8');
 }
 
-describe('断言面 1：menuWindow BrowserWindow 创建规格（260×260）', () => {
+describe('断言面 1：menuWindow BrowserWindow 创建规格（240 占位 + 动态环自适应）', () => {
   const src = readOrNull(DIST_MAIN, '面1 dist/main/index.js');
   const m = src.match(/_ensureMenuWindow\(\)[\s\S]{0,600}new\s+BrowserWindow\(/);
 
@@ -47,11 +50,17 @@ describe('断言面 1：menuWindow BrowserWindow 创建规格（260×260）', ()
     assert.ok(m, '红灯[WIN-M2] dist/main/index.js 未找到 menuWindow = new BrowserWindow（独立菜单窗未创建）');
   });
 
-  test('WIN-02/E2：菜单窗固定尺寸 260×260（DIP 恒定，不随档位缩放）', () => {
+  test('WIN-02/E2：菜单窗动态环自适应（v14.3）：创建初始 240 占位，显示时按 radius 动态 setBounds', () => {
     assert.ok(m, '红灯[WIN-02] menuWindow 创建缺失，无法断言尺寸');
     const opts = src.slice(m.index, m.index + 1200);
-    assert.match(opts, /width:\s*260/, '红灯[WIN-02] 菜单窗宽度须为 260');
-    assert.match(opts, /height:\s*260/, '红灯[WIN-02] 菜单窗高度须为 260');
+    assert.match(opts, /width:\s*240/, '红灯[WIN-02] 菜单窗创建初始宽度须为 240（占位）');
+    assert.match(opts, /height:\s*240/, '红灯[WIN-02] 菜单窗创建初始高度须为 240（占位）');
+    assert.match(src, /_computeMenuLayout\s*\(/, '红灯[WIN-02] 主进程未找到 _computeMenuLayout（动态环布局缺失）');
+    assert.match(
+      src,
+      /mW\s*=\s*Math\.round\(\s*2\s*\*\s*\(\s*radius\s*\+\s*78\s*\)\s*\)/,
+      '红灯[WIN-02] 主进程未找到动态 setBounds 尺寸 mW=Math.round(2*(radius+78))（v14.3 环自适应）',
+    );
   });
 
   test('WIN-R2：透明无框 + screen-saver 置顶带（transparent + frame:false + alwaysOnTop）', () => {
@@ -121,7 +130,7 @@ describe('断言面 3：渲染层接线（pet-stage 发 pet-menu:show 含猫几�
   });
 });
 
-describe('断言面 4：dist 产物 menu-window.html（copy-assets 同步 + 5 叶 DOM）', () => {
+describe('断言面 4：menu-window.html 产物（copy-assets 同步 + interact 7 叶 DOM）', () => {
   test('WIN-02：dist/renderer/menu-window.html 存在', () => {
     assert.ok(
       fs.existsSync(DIST_MENU_WIN),
@@ -129,18 +138,18 @@ describe('断言面 4：dist 产物 menu-window.html（copy-assets 同步 + 5 �
     );
   });
 
-  test('WIN-02：5 动作叶 DOM 完整（click/hover/song/light/heart）', () => {
-    const html = readOrNull(DIST_MENU_WIN, '面4 dist/renderer/menu-window.html');
-    const leaves = ['click', 'hover', 'song', 'light', 'heart'];
-    for (const k of leaves) {
-      const leafDef = new RegExp(
-        `(key|value|data-leaf|data-act)['"]?\\s*[:=]\\s*['"]${k}['"]`,
-      );
-      assert.match(
-        html,
-        leafDef,
-        `红灯[WIN-02] menu-window.html 缺互动叶「${k}」的 DOM/叶定义（5 叶须完整迁移）`,
-      );
+  test('WIN-02：interact 7 叶定义完整（back/p1/p2/p3/p4/p5/light0song，src+dist 同步）', () => {
+    const leaves = ['back', 'p1', 'p2', 'p3', 'p4', 'p5', 'light0song'];
+    for (const [label, p] of [['src', SRC_MENU_ASSET], ['dist', DIST_MENU_WIN]]) {
+      const html = readOrNull(p, `面4 ${label}/renderer/menu-window.html`);
+      for (const k of leaves) {
+        const leafDef = new RegExp(`act:\\s*['"]${k}['"]`);
+        assert.match(
+          html,
+          leafDef,
+          `红灯[WIN-02] ${label}/renderer/menu-window.html 缺 interact 叶「${k}」的定义（v14.3 7 叶须完整）`,
+        );
+      }
     }
   });
 });
