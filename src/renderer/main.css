@@ -73,7 +73,12 @@ html, body {
   position: relative; /* 返回顶部悬浮按钮的定位基准 */
   isolation: isolate;
 }
-#app > :not(.background-pattern-layer) { z-index: 1; }
+/* 2026-11-30 关于/欢迎页遮挡修复：原来的「所有 #app 直接子元素一律 z-index:1」
+   选择器特异性 (1,1,0) 盖掉了 .welcome-overlay 的 z-index:200，导致 overlay 与
+   DOM 顺序靠后的 .content-top/#list 同层，被搜索栏和历史条目压住（用户实证：
+   关于弹窗只露出底部按钮）。这里显式排除 overlay，让它自己的 z-index 生效；
+   hidden 规则不设 z-index，不受影响。 */
+#app > :not(.background-pattern-layer):not(.welcome-overlay) { z-index: 1; }
 
 .background-pattern-layer {
   position: absolute;
@@ -1232,7 +1237,8 @@ body.mod-pass .hint {
 /* 操作按钮统一规格（2026-11-11 UI 打回整改：三按钮风格统一 + 压缩占位）：
    图标化 ghost 按钮（Segoe Fluent Icons/MDL2 单色图标，CSS 可着色），
    muted 底态 + hover 语义色（可用动作=紫 accent，危险=红），Raycast ghost 口径 */
-.copy-btn, .copy-path-btn, .open-path-btn, .del-btn, .open-btn, .item-pin {
+.copy-btn, .copy-path-btn, .open-path-btn, .del-btn, .open-btn, .item-pin,
+.lightbox-zoom-btn, .file-preview-btn {
   width: 24px;
   height: 24px;
   padding: 0;
@@ -1250,7 +1256,8 @@ body.mod-pass .hint {
   transition: background 0.12s, color 0.12s;
 }
 
-.copy-btn:hover, .open-btn:hover, .copy-path-btn:hover, .open-path-btn:hover, .item-pin:hover {
+.copy-btn:hover, .open-btn:hover, .copy-path-btn:hover, .open-path-btn:hover, .item-pin:hover,
+.lightbox-zoom-btn:hover, .file-preview-btn:hover {
   background: color-mix(in srgb, var(--accent-hover) 14%, transparent);
   color: var(--accent-hover);
 }
@@ -2003,9 +2010,12 @@ body.mod-pass .hint {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* actions 区 ⤢ 放大按钮（与既有 actions 按钮同语言） */
-.lightbox-zoom-btn {
-  cursor: pointer;
+/* actions 区 ⤢ 放大 / 👁 预览按钮（2026-11-30 新增）：
+   2026-11-30 修复白底残留——此前这两个类未并入上方统一 ghost 按钮组，
+   <button> 落回浏览器默认样式（白底+边框）。现尺寸/透明底/hover 全走统一组，
+   这里只覆盖字体：内容是 emoji（⤢/👁），不能套 Segoe 图标字体，否则 glyph 缺失。 */
+.lightbox-zoom-btn, .file-preview-btn {
+  font-family: inherit;
 }
 
 /* ==================== 文件预览卡（2026-11-30，方案 §4.2） ==================== */

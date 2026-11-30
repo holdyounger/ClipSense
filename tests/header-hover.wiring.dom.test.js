@@ -1007,4 +1007,19 @@ describe('L. Alt 穿透提示：欢迎页双路径展示与一次性标记', () 
     assert.match(main, /showAltPassTip/, '渲染层消费提示标记');
     assert.ok(main.includes('ClipSense 新功能'), '独立提示标题落盘');
   });
+
+  test('L6 关于/欢迎 overlay 不再被 #app 子层统一 z-index 压到历史条目下方', () => {
+    const css = readRoot('src/renderer/main.css');
+    const html = readRoot('src/renderer/index.html');
+    assert.match(html, /<div id="app">[\s\S]*?<div class="welcome-overlay" id="welcomeOverlay"/,
+      'overlay 仍是 #app 直接子元素（DOM 顺序在 content-top/#list 之前）');
+    assert.ok(css.includes('#app > :not(.background-pattern-layer):not(.welcome-overlay) { z-index: 1; }'),
+      '统一 z-index 规则必须显式排除 welcome-overlay');
+    assert.doesNotMatch(css, /#app > :not\(\.background-pattern-layer\)\s*\{[^}]*z-index:\s*1/,
+      '旧规则不得回归（特异性 (1,1,0) 会盖掉 .welcome-overlay 的 z-index:200）');
+    assert.match(css, /\.welcome-overlay\s*\{[\s\S]*?z-index:\s*200/,
+      'overlay 自身 z-index:200 生效');
+    assert.match(css, /\.welcome-overlay\[hidden\]\s*\{[\s\S]*?display:\s*none/,
+      'hidden 锚定规则仍在（排除后 display 不受新选择器影响）');
+  });
 });

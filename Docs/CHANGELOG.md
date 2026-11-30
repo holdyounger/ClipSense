@@ -5,6 +5,18 @@
 > [GitHub Releases](https://github.com/holdyounger/ClipSense/releases)。
 
 ---
+## v1.0.26（2026-11-30）—— 弹层可见性与 actions 按钮样式收口
+
+### 🛠 修复
+
+- **关于/欢迎页被历史条目遮挡**：`#app > :not(.background-pattern-layer)` 的统一 `z-index:1` 特异性盖掉了 `.welcome-overlay` 的 `z-index:200`，显式排除 overlay 后关于弹窗恢复完整可见
+- **放大查看/预览按钮白底残留**：图片「⤢ 放大」与文件「👁 预览」两个新增按钮未并入 actions 区 ghost 按钮组，落回浏览器默认白底+边框；现统一透明底、无可见边框、24×24、hover 主题色，emoji 字体单独覆盖避免 Segoe 字体丢 glyph
+
+### 🧪 验证
+
+- 全量自动化测试 1034 项通过，红灯回归 90/90，`tsc --noEmit` 通过
+- Chromium 真读计算样式：两个按钮均透明底、透明边框、24×24，emoji 正常显示
+
 ## v1.0.25（2026-11-30）—— 托盘外观、交互安全性与历史数据保护批次
 
 ### ✨ 新功能
