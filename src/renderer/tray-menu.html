@@ -113,8 +113,8 @@
   .tm-seg {
     order: 2; flex: 0 0 auto;
     /* 11-28 截图实证：固定 5 列 grid 挤到换行；改 auto-fit 自适应段数。
-       11-30 小M「退出段不搞笑」：退出段移除回菜单层，段条回归纯导航
-       （菜单/透明度/界面/桌宠/系统 5 段）；auto-fit 保留供未来加段自适应。 */
+       11-30 小M「退出段不搞笑」：退出不再占导航段位，改为段条末端的直接动作键
+       （菜单/透明度/界面/桌宠/系统 5 段 + 退出键）；auto-fit 保留供未来加段自适应。 */
     display: grid; grid-template-columns: repeat(auto-fit, minmax(38px, 1fr)); gap: 3px;
     padding: 4px 2px 2px; margin-top: 4px;
     border-top: 1px solid var(--line);
@@ -174,6 +174,9 @@
     background: var(--brand); border-color: var(--brand); color: #fff;
   }
   .item .label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+  /* 子菜单下钻（2026-11-30）：父项带 › 提示，下钻层顶部给返回行 */
+  .item.has-submenu .label::after { content: ' ›'; color: var(--sub); }
+  .item.submenu-back { color: var(--sub); font-size: 11px; border-bottom: 1px solid var(--line); }
   .sep { height: 1px; background: var(--line); margin: 4px; }
   .children { padding-left: 14px; }
   .children .item { font-size: 12px; }
@@ -387,6 +390,10 @@
   // pinnedKey = 当前锁定层（点击/键盘切层落点）；previewKey = 悬停预览层（不锁定）。
   // 进入内容区（view mouseenter）时预览升格为锁定；离开段条 250ms 未进内容区回弹锁定层。
   var pinnedKey = 'menu';
+  // 子菜单下钻（2026-11-30 恢复）：D 形态把父项降级成标签后，语言/自动隐藏等
+  // 子项没有渲染入口，点父项进入下钻层展示其 children，返回后回到原段。
+  var submenuNode = null;
+  var submenuReturnKey = 'menu';
   var previewKey = null;
   let hoverTimer = null;
   let segBtns = [];       // [{ b, key }] 段条按钮句柄
@@ -597,8 +604,8 @@
   // 「窗口与界面」段条显示缩写「界面」（demoD 口径）；title 保留全称供 tooltip。
   function segments(m) {
     // 11-30 小M「退出的子菜单还是退出，不搞笑吗」：段条是导航，「退出」作段位会变成
-    // 「点段条换页 → 再点内容区退出」两步操作，违反直觉。退出回菜单层内容区，
-    // 段条回归纯导航（菜单/透明度/界面/桌宠/系统 5 段）。
+    // 「点段条换页 → 再点内容区退出」两步操作，违反直觉。段位回归纯导航
+    // （菜单/透明度/界面/桌宠/系统 5 段）；退出改为段条末端的直接动作键（buildSegBar）。
     // 11-30 小M「文本与 ToolTip 逻辑重复」：title 仅在能补充 label 之外的信息时才设——
     // 「界面」是「窗口与界面」的缩写，title 给全名；其余段 title 与 label 同文，不设
     // （unslop 文案纪律：无冗余；悬停弹出与按钮文字相同的气泡是纯噪音）。
@@ -950,14 +957,65 @@
           clearTimeout(hoverTimer); previewKey = null; pinnedKey = n.key;
           select(n.key, true); syncSegStates(); n.b.focus();
         } else if (e.key === 'Escape') {
+          // 2026-11-30：Esc 任何层直接关窗。D 形态曾改成「非菜单层先回菜单层」，
+          // 导致在界面/子菜单层按 Esc 只切层、浮窗不消失（用户报「Esc 不能关闭界面」）。
           clearTimeout(hoverTimer); previewKey = null;
-          if (pinnedKey === 'menu') { requestClose(); }
-          else { pinnedKey = 'menu'; select('menu', true); syncSegStates(); }
+          requestClose();
         }
       });
       segBtns.push({ b: b, key: t.key });
       seg.appendChild(b);
     });
+    // 退出键（11-30 小M）：段条末端常驻，复用主进程下发的 tail action；
+    // 不进 segBtns —— ←→ 只遍历导航段，active/preview 两态也不落到动作键上。
+    // 菜单层退出行保留，两者共用同一个 action，点击都走 requestClose 关窗。
+    const exitNode = (m.tail || [])[0];
+    if (exitNode) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'tm-exit';
+      b.title = exitNode.label || '退出';
+      const ic = document.createElement('span');
+      ic.className = 'g-ico';
+      ic.innerHTML = GROUP_ICONS.power;
+      const lb = document.createElement('span');
+      lb.textContent = exitNode.label || '退出';
+      b.appendChild(ic); b.appendChild(lb);
+      // 移入退出键即取消悬停预览，避免误锁一个从未真正看过的层
+      b.addEventListener('mouseenter', function () { clearTimeout(hoverTimer); });
+      let exitArmed = false;
+      let exitArmTimer = null;
+      b.addEventListener('click', function (e) {
+        if (e && e.stopPropagation) e.stopPropagation();
+        if (closing) return;
+        clearTimeout(hoverTimer);
+        previewKey = null;
+        // 退出破坏性动作（撤销窗口内尤甚）：段条键走二次点击确认，与桌宠侧一致。
+        // 首次点击变红 + 文案「确认退出？」，5 秒内再点才回传带令牌的 action。
+        if (exitNode.confirm && !exitArmed) {
+          exitArmed = true;
+          b.classList.add('confirm-armed');
+          lb.textContent = '确认退出？';
+          clearTimeout(exitArmTimer);
+          exitArmTimer = setTimeout(function () {
+            exitArmed = false;
+            b.classList.remove('confirm-armed');
+            lb.textContent = exitNode.label || '退出';
+          }, 5000);
+          return;
+        }
+        clearTimeout(exitArmTimer);
+        ipcRenderer.send('tray-menu:action', exitNode.action, undefined, true);
+        requestClose();
+      });
+      b.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape') return;
+        clearTimeout(hoverTimer); previewKey = null;
+        requestClose();
+      });
+      seg.appendChild(b);
+      seg.classList.add('has-exit');
+    }
     syncSegStates();
   }
 
@@ -1136,20 +1194,42 @@
     // 与「底边稳定 + measure 即时性」冲突，收益不抵风险。
     freezeViewHeight(); // 切层前冻结 view 当前高（过渡起点），必须早于 innerHTML 清空
     view.innerHTML = ''; // 换层先清空旧内容，避免返回后节点翻倍
+    foldSyncers = [];   // 旧折叠面板节点已销毁，清空状态刷新器（下方 renderNode 重建时重注册）
+    selectFallbacks.length = 0; // 同上：旧页内下拉已随 innerHTML 销毁，清空引用避免累积泄漏
     if (view.scrollTo) view.scrollTo(0, 0);
-    if (key === 'menu') {
+    if (key === '__submenu__') {
+      // 子菜单下钻层：返回行 + 父项 children（radio/checkbox 走既有 action 回传）
+      const back = document.createElement('div');
+      back.className = 'item submenu-back';
+      back.textContent = '← 返回';
+      back.addEventListener('click', function () {
+        if (closing) return;
+        clearTimeout(hoverTimer); previewKey = null;
+        submenuNode = null;
+        const rk = submenuReturnKey || 'menu';
+        pinnedKey = rk;
+        select(rk, true);
+      });
+      view.appendChild(back);
+      const subChildren = submenuNode && submenuNode.children ? submenuNode.children : [];
+      subChildren.forEach(function (n) { view.appendChild(renderNode(n)); });
+      view.appendChild(footEl(nodesHaveSettings(subChildren)));
+    } else if (key === 'menu') {
       // ⑧ 菜单层 = 现有 front 两项（显示/隐藏、固定窗口）+ 退出行 + foot
       model.front.forEach(function (n) { view.appendChild(renderNode(n)); });
       appendExit(view);
-      view.appendChild(footEl());
+      view.appendChild(footEl(nodesHaveSettings(model.front)));
     } else if (key === '__rest__') {
       model.rest.forEach(function (n) { view.appendChild(renderNode(n)); });
-      view.appendChild(footEl());
+      view.appendChild(footEl(nodesHaveSettings(model.rest)));
     } else {
       // ⑧ 分组层 = 现有 children（renderNode 产物：滑块/主题选择器/图案选择器/单选项…）
+      // 「窗口与界面」层按显示与语言/外观/数据分卡片，其余分组仍平铺。
       const g = findGroup(key);
-      (g && g.children ? g.children : []).forEach(function (n) { view.appendChild(renderNode(n)); });
-      view.appendChild(footEl());
+      const children = g && g.children ? g.children : [];
+      if (key === 'window') appendWindowCards(view, children);
+      else children.forEach(function (n) { view.appendChild(renderNode(n)); });
+      view.appendChild(footEl(nodesHaveSettings(children)));
     }
     syncSegStates();
     playViewEnter(); // 入场过渡：淡入 + 上浮（Web Animations API，无类名竞态）
@@ -1295,11 +1375,28 @@
     label.textContent = node.label || '';
     row.appendChild(label);
 
-    // D 形态：hasSubmenu 的父项（语言/隐藏模式/桌宠大小…）只是分组标签行，
-    // 子选项已在同层 children 里平铺渲染，点击不再下钻（无动作即无点击行为）。
+    // D 形态：hasSubmenu 的父项（语言/隐藏模式/桌宠大小…）点击下钻到子项层。
+    // 2026-11-30 恢复：此前父项被降级成纯标签，children 没有渲染入口 → 子项无法点击。
+    if (node.hasSubmenu && Array.isArray(node.children) && node.children.length) {
+      row.classList.add('has-submenu');
+      row.addEventListener('click', function () {
+        if (closing) return;
+        clearTimeout(hoverTimer); previewKey = null;
+        submenuNode = node;
+        submenuReturnKey = pinnedKey;
+        pinnedKey = '__submenu__';
+        select('__submenu__', true);
+      });
+    }
     if (node.action) {
       row.addEventListener('click', function () {
         if (closing) return;
+        // 破坏性动作：首次点击只展开就地确认，绝不直接回传 action（也更不关窗）。
+        if (node.confirm) {
+          if (row._confirming) return;
+          showRowConfirm(row, node, Array.prototype.slice.call(row.children));
+          return;
+        }
         // checkbox/radio：把新的选中态随 action 回传主进程，供 click(menuItem) 读取。
         // 原生菜单里这两类项由 OS 自动维护 checked 并回调；HTML 浮窗没有 OS 菜单，
         // 必须自己计算 + 透传，否则 _dispatchTrayAction 无参调用 → menuItem.checked
@@ -1464,15 +1561,12 @@
     }
   });
 
-  // Esc 语义升级（D 形态）：非菜单层先回菜单层；已是菜单层才关闭浮窗
+  // Esc 统一关窗（2026-11-30）：任何层（含界面/子菜单）按 Esc 都直接关闭浮窗。
+  // 旧 D 形态语义「非菜单层先回菜单层」让用户在界面层按 Esc 关不掉，属交互 bug。
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') {
-      if (pinnedKey && pinnedKey !== 'menu') {
-        clearTimeout(hoverTimer); previewKey = null;
-        pinnedKey = 'menu';
-        select('menu', true);
-        measure();
-      } else requestClose();
+      clearTimeout(hoverTimer); previewKey = null;
+      requestClose();
     }
   });
 </script>
