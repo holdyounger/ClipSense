@@ -65,14 +65,16 @@ describe('统一托盘菜单浮窗渲染层（tray-menu.html）', () => {
     assert.match(html, /\.tm-view\s*\{[^}]*overflow-y:\s*auto/, '内容区内部滚动');
   });
 
-  test('渲染菜单树：普通/radio/checkbox/分隔线（D 形态 hasSubmenu 父项平铺不下钻）', () => {
+  test('渲染菜单树：普通/radio/checkbox/分隔线（hasSubmenu 父项可下钻）', () => {
     assert.match(html, /node\.type === 'separator'/);
     assert.match(html, /node\.type === 'checkbox'/);
     assert.match(html, /node\.type === 'radio'/);
-    // D 形态：hasSubmenu 父项不再生成下钻分支（子选项已在同层平铺），
-    // 但父项标签行仍需渲染 —— 注释中保留 hasSubmenu 语义说明供审计
-    assert.match(html, /hasSubmenu 的父项（语言\/隐藏模式\/桌宠大小…）只是分组标签行/,
-      'hasSubmenu 父项平铺语义保留（不下钻注释口径）');
+    // 2026-11-30：D 形态重构后父项只剩标签、children 无渲染入口，语言/自动隐藏
+    // 等子项无法点击。恢复下钻：点父项进入 __submenu__ 层渲染 children + 返回行。
+    assert.match(html, /node\.hasSubmenu && Array\.isArray\(node\.children\)/,
+      'hasSubmenu 父项点击进入下钻层');
+    assert.match(html, /key === '__submenu__'/);
+    assert.match(html, /item submenu-back/, '下钻层提供返回行');
     assert.match(html, /node\.action/);
   });
 
@@ -132,10 +134,14 @@ describe('统一托盘菜单浮窗渲染层（tray-menu.html）', () => {
     assert.match(html, /function syncSegStates\(\)/, '段条两态同步（active/preview）');
   });
 
-  test('D 形态切层与 Esc：select(key, pin) 换层、Esc 回菜单层（已是菜单层才关窗）', () => {
+  test('D 形态切层与 Esc：select(key, pin) 换层、Esc 任何层直接关窗', () => {
     assert.match(html, /function select\(key, pin\)/, '段切换函数');
-    assert.match(html, /pinnedKey = 'menu'/, 'Esc 先回菜单层');
-    assert.match(html, /else requestClose\(\)/, '已是菜单层才关窗');
+    // 2026-11-30：旧「非菜单层 Esc 先回菜单层」导致界面层按 Esc 关不掉，
+    // 改为任何层直接 requestClose；段条/退出键/document 三处 Esc 均为直接关窗。
+    const escCloseBlocks = html.match(/e\.key === 'Escape'[\s\S]{0,260}?requestClose\(\)/g) || [];
+    assert.ok(escCloseBlocks.length >= 2, '段条键与 document 的 Escape 分支都应直接 requestClose');
+    assert.match(html, /if \(e\.key !== 'Escape'\) return;[\s\S]{0,120}?requestClose\(\)/, '退出键 Escape 也直接关窗');
+    assert.doesNotMatch(html, /Escape[\s\S]{0,200}?else\s*\{\s*pinnedKey = 'menu'/, '不再保留非菜单层仅回菜单层的旧语义');
   });
 
   test('内容尺寸实测回传：贴合内容 + 消除底部空白', () => {
@@ -180,14 +186,14 @@ describe('wiring 静态守卫（index.ts）', () => {
   test('菜单模板抽成数据方法（原 click 业务逻辑保留）', () => {
     assert.match(src, /_trayTemplate\(\): any\[\] \{/);
     assert.match(src, /label: '显示\/隐藏', click: \(\) => this\.toggleWindow\(\)/);
-    assert.match(src, /label: '退出', click: \(\) => app\.exit\(0\)/);
+    assert.match(src, /label: '退出', click: \(\) => \{ this\.monitor\.finalizeClear\(\); this\.monitor\.flushSync\(\); app\.exit\(0\); \}/);
   });
 
   test('序列化 + action 分发（click 跨 IPC 零重写）', () => {
     assert.match(src, /_serializeTrayTemplate\(\): Record<string, unknown>\[\]/);
     assert.match(src, /this\._trayActions\[id\] = it\.click/, 'click 存入 action 表');
     assert.match(src, /node\.action = id/);
-    assert.match(src, /_dispatchTrayAction\(id: unknown, checked\?: unknown\)/);
+    assert.match(src, /_dispatchTrayAction\(id: unknown, checked\?: unknown, confirmed\?: unknown\)/);
     assert.match(src, /this\._trayActions\[id\]/);
     assert.match(src, /if \(typeof checked === 'boolean'\) fn\(\{ checked: checked \}\)/,
       'checkbox/radio 的 checked 合成 menuItem 传入 click 回调');
@@ -239,9 +245,9 @@ describe('wiring 静态守卫（index.ts）', () => {
   });
 
   test('tray-menu:action / opacity:get / opacity:set IPC 接线', () => {
-    assert.match(src, /ipcMain\.on\('tray-menu:action', \(_event: unknown, id: unknown, checked\?: unknown\)/,
-      'IPC handler 接收渲染层回传的 checked');
-    assert.match(src, /this\._dispatchTrayAction\(id, checked\)/);
+    assert.match(src, /ipcMain\.on\('tray-menu:action', \(_event: unknown, id: unknown, checked\?: unknown, confirmed\?: unknown\)/,
+      'IPC handler 接收渲染层回传的 checked 与确认令牌');
+    assert.match(src, /this\._dispatchTrayAction\(id, checked, confirmed\)/);
     assert.match(src, /ipcMain\.handle\('opacity:get'/);
     assert.match(src, /ipcMain\.on\('opacity:set'/);
     assert.match(src, /this\._setPinnedOpacity\(value\)/);

@@ -134,6 +134,23 @@
      syncSegStates() 统一同步，两态互斥不混用 */
   .tm-seg button.active { background: var(--accent-soft); color: var(--brand); font-weight: 600; }
   .tm-seg button.preview { box-shadow: inset 0 0 0 1.5px var(--brand); color: var(--brand); }
+  /* 11-30 小M「退出按钮可以添加到 #seg 中」：退出是常驻动作键（不是导航层），
+     点一下直达 action，不做「切到退出层 → 再点退出行」两步。6 键并列时 38px 下限
+     会触发横向滚动把退出键藏到视口外，故 has-exit 时降到 32px/min-width:0，
+     254px 卡宽下每键约 36px，仍满足 14px 图标 + 10px 文字的可点区。 */
+  .tm-seg.has-exit { grid-template-columns: repeat(auto-fit, minmax(32px, 1fr)); }
+  .tm-seg.has-exit button { min-width: 0; }
+  .tm-seg button.tm-exit { position: relative; }
+  .tm-seg button.tm-exit::before {
+    content: ''; position: absolute; left: -2px; top: 6px; bottom: 6px;
+    width: 1px; background: var(--line);
+  }
+  .tm-seg button.tm-exit:hover { color: #c0392b; background: rgba(192,57,43,.08); }
+  /* 退出二次确认：待确认态红色实底，文案变「确认退出？」，再点一次才真正退出 */
+  .tm-seg button.tm-exit.confirm-armed {
+    color: #fff; background: #c0392b; font-weight: 600;
+  }
+  .tm-seg button.tm-exit.confirm-armed .g-ico { color: #fff; }
   /* ⑤ 键盘焦点环（unslop：可见焦点环给键盘用户），段条与内容区行同口径品牌色 */
   .tm-seg button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
   .tm-view :focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; border-radius: 7px; }
@@ -960,6 +977,7 @@
   // ===== 段条构建（④⑤⑥⑦）：5-7 段 icon+label 纵排，悬停预览/点击锁定/键盘可达 =====
   function buildSegBar(m) {
     seg.innerHTML = '';
+    seg.classList.remove('has-exit');
     segBtns = [];
     segments(m).forEach(function (t) {
       const b = document.createElement('button');
@@ -1105,8 +1123,8 @@
   function appendExit(el) {
     const s = document.createElement('div');
     s.className = 'sep';
-    // 11-30 小M：退出段已移除（段条纯导航），退出行仅出现在菜单层内容区尾部；
-    // sep 顶部 margin 让退出行与其他层首项的视觉留白一致，保留默认。
+    // 11-30 小M：段位已改为纯导航，退出动作键常驻 #seg；菜单层退出行保留为第二入口，
+    // 两者共用同一 action。sep 顶部 margin 让退出行与其他层首项的视觉留白一致，保留默认。
     el.appendChild(s);
     model.tail.forEach(function (n) {
       const row = document.createElement('div');

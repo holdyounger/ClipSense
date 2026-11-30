@@ -104,14 +104,15 @@ describe('托盘 checkbox/radio 勾选态回传（tray-menu.html 真执行）', 
 
 describe('主进程 _dispatchTrayAction 合成 menuItem（index.ts 真执行）', () => {
   const src = read('src/main/index.ts');
-  const m = src.match(/_dispatchTrayAction\(id: unknown, checked\?: unknown\): void \{([\s\S]*?)\n  \}/);
+  const m = src.match(/_dispatchTrayAction\(id: unknown, checked\?: unknown, confirmed\?: unknown\): void \{([\s\S]*?)\n  \}/);
   const body = m[1]
-    .replace(/this\._trayActions/g, 'ctx._trayActions');
-  const run = new Function('ctx', 'id', 'checked', body);
+    .replace(/this\._trayActions/g, 'ctx._trayActions')
+    .replace(/this\._trayConfirmActions/g, 'ctx._trayConfirmActions');
+  const run = new Function('ctx', 'id', 'checked', 'confirmed', body);
 
   test('checked=true/false 合成 {checked} 传给 click(menuItem)', () => {
     let got = null, called = 0;
-    const ctx = { _trayActions: { a: (mi) => { called++; got = mi; } } };
+    const ctx = { _trayActions: { a: (mi) => { called++; got = mi; } }, _trayConfirmActions: new Set() };
     run(ctx, 'a', true);
     assert.strictEqual(called, 1);
     assert.deepStrictEqual(got, { checked: true });
@@ -121,10 +122,24 @@ describe('主进程 _dispatchTrayAction 合成 menuItem（index.ts 真执行）'
 
   test('普通项无参调用；checked 非 boolean 走防呆无参分支', () => {
     let argc = -1;
-    const ctx = { _trayActions: { a: function () { argc = arguments.length; } } };
+    const ctx = { _trayActions: { a: function () { argc = arguments.length; } }, _trayConfirmActions: new Set() };
     run(ctx, 'a', undefined);
     assert.strictEqual(argc, 0);
     run(ctx, 'a', 'true');
     assert.strictEqual(argc, 0, '字符串 true 不得当成 checked');
+  });
+
+  test('破坏性动作缺 confirmed 令牌不执行，带令牌才放行', () => {
+    let called = 0;
+    const ctx = {
+      _trayActions: { clear: () => { called++; } },
+      _trayConfirmActions: new Set(['clear']),
+    };
+    run(ctx, 'clear', undefined, undefined);
+    assert.strictEqual(called, 0, '没令牌绝不清空历史');
+    run(ctx, 'clear', undefined, 'true');
+    assert.strictEqual(called, 0, '字符串 true 不算令牌');
+    run(ctx, 'clear', undefined, true);
+    assert.strictEqual(called, 1, '只有布尔 true 才放行');
   });
 });
