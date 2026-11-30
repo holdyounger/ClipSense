@@ -44,6 +44,8 @@ interface ClipboardItem {
   pinnedAt?: number;
   /** 展开状态持久化到 item 对象：列表重渲染传入同一引用，状态不丢 */
   _expanded?: boolean;
+  /** 文件预览卡展开态（2026-11-30，会话内存同 _expanded 模式） */
+  _previewOpen?: boolean;
 }
 
 /** 渲染上下文（main.js 组装传入） */
@@ -354,7 +356,7 @@ const ItemBuilders: ItemBuildersMap = {
   },
 
   /**
-   * 图片类型（预留，暂未实现数据链路）
+   * 图片类型
    */
   image(item: ClipboardItem, ctx: RenderContext): BuildResult {
     const previewEl = document.createElement('div');
@@ -364,6 +366,21 @@ const ItemBuilders: ItemBuildersMap = {
     img.alt = item.name || 'image';
     img.loading = 'lazy';
     previewEl.appendChild(img);
+
+    // 单击缩略图 → lightbox（2026-11-30 图片放大，方案 §4.1 D2A 双入口之一）。
+    // 250ms 延迟定时器同 file 行 L411-421 模式：双击粘贴到来即取消，互不误触。
+    previewEl.classList.add('image-lightbox-link');
+    previewEl.title = '单击查看大图（双击粘贴）';
+    previewEl.style.cursor = 'zoom-in';
+    previewEl.addEventListener('click', (e: Event) => {
+      e.stopPropagation();
+      (previewEl as HTMLElement & { _lightboxTimer?: number | null })._lightboxTimer = window.setTimeout(() => {
+        (previewEl as HTMLElement & { _lightboxTimer?: number | null })._lightboxTimer = null;
+        const w = window as unknown as { openLightbox?: (item: ClipboardItem) => void };
+        if (typeof w.openLightbox === 'function') w.openLightbox(item);
+      }, 250);
+    });
+
     return {
       previewEl,
       metaText: `${ctx.timeStr(item.timestamp)} · ${ctx.t('image')} ${item.width ? item.width + '×' + item.height : ''}`,
@@ -540,6 +557,13 @@ function renderHistory(
       const target = e.target as HTMLElement | null;
       if (target && target.closest('.actions')) return;
       if (target && target.closest('.expand-btn')) return;
+      // 图片缩略图 250ms lightbox 定时器取消（2026-11-30）：双击=粘贴，
+      // 单击放大不触发（与 file-link 同款防双击冲突模式）
+      const imgLink = target ? target.closest<HTMLElement & { _lightboxTimer?: number | null }>('.image-lightbox-link') : null;
+      if (imgLink && imgLink._lightboxTimer) {
+        clearTimeout(imgLink._lightboxTimer);
+        imgLink._lightboxTimer = null;
+      }
       const itemEl = target ? target.closest<HTMLElement & { _itemData?: ClipboardItem }>('.item') : null;
       if (!itemEl || !itemEl._itemData) return;
       if (handlers.onSimulateInput) {
@@ -688,6 +712,36 @@ function renderHistory(
       actions.appendChild(pathBtn);
     }
 
+    // 图片条目：「⤢ 放大」按钮（2026-11-30 图片放大 D2A 双入口之二）。
+    // 走 openLightbox 全局（lightbox.js）；与单击缩略图同一条 IPC 链（id-only）。
+    if (item.type === 'image' && typeof (window as unknown as { openLightbox?: unknown }).openLightbox === 'function') {
+      const zoomBtn = document.createElement('button');
+      zoomBtn.className = 'lightbox-zoom-btn';
+      zoomBtn.textContent = '⤢';
+      zoomBtn.title = '放大查看（lightbox）';
+      zoomBtn.addEventListener('click', (e: Event) => {
+        e.stopPropagation();
+        (window as unknown as { openLightbox: (i: ClipboardItem) => void }).openLightbox(item);
+      });
+      actions.appendChild(zoomBtn);
+    }
+
+    // file 条目：「👁 预览」按钮（2026-11-30 文件预览，方案 §4.2）。
+    // 单击行已被「打开位置」占用（防双击冲突），预览入口放 actions 区；
+    // 展开态存 item._previewOpen（会话内存，同 _expanded 模式）随条目引用存活。
+    if (item.type === 'file' && typeof (window as unknown as { renderFilePreviewCard?: unknown }).renderFilePreviewCard === 'function'
+        && window.clipboardAPI && typeof window.clipboardAPI.getFilePreview === 'function') {
+      const previewBtn = document.createElement('button');
+      previewBtn.className = 'file-preview-btn';
+      previewBtn.textContent = '👁';
+      previewBtn.title = item._previewOpen ? '收起预览' : '预览文件内容（前 50 行 / 元信息）';
+      previewBtn.addEventListener('click', (e: Event) => {
+        e.stopPropagation();
+        toggleFilePreview(item, div, previewBtn);
+      });
+      actions.appendChild(previewBtn);
+    }
+
     // 文本条目整体为可打开的本地路径（盘符/UNC/file:///受限 POSIX 顶层）→「打开路径」；
     // 形态判定经 window.__clipSenseLinkUtils（link-utils 是 IIFE 挂 api 对象的旧式模块，
     // 函数非全局——与 springFrames 等顶层挂载不同款，typeof 裸标识会 TS2304）；
@@ -729,14 +783,37 @@ function renderHistory(
     div.appendChild(meta);
     div.appendChild(actions);
 
+    // 文件预览卡锚点（2026-11-30）：预览卡挂载位（展开时插在 actions 之后）；
+    // 无条件创建空锚点，保证预览态恢复与 toggle 寻址稳定
+    const previewAnchor = document.createElement('div');
+    previewAnchor.className = 'file-preview-anchor';
+    div.appendChild(previewAnchor);
+
+    // 文件预览卡恢复（2026-11-30）：条目重建后 _previewOpen 态仍在（同 _expanded 模式），
+    // 重挂预览卡（不发 IPC，等下次展开时刷新内容——恢复的是容器占位）
+    if (item.type === 'file' && item._previewOpen) {
+      const anchor = div.querySelector('.file-preview-anchor');
+      const w = window as unknown as { renderFilePreviewCard?: (h: HTMLElement, r: unknown) => HTMLElement };
+      if (anchor && typeof w.renderFilePreviewCard === 'function') {
+        w.renderFilePreviewCard(anchor as HTMLElement, {
+          ok: false, name: item.name || '', error: '预览已过期，点 👁 重新预览',
+        });
+      }
+    }
     // 双击条目：改为 container 事件委托（见 renderHistory 头部说明），
-    // 此处仅保留 file-link 定时器清理逻辑（双击时取消未触发的单击定位）。
+    // 此处仅保留 file-link 定时器清理逻辑（双击时取消未触发的单击定位）+ 图片 lightbox 定时器取消。
     div.addEventListener('dblclick', (e: Event) => {
       const target = e.target as HTMLElement | null;
       const link = target ? target.closest<HTMLElement & { _openFileTimer?: number | null }>('.file-link') : null;
       if (link && link._openFileTimer) {
         clearTimeout(link._openFileTimer);
         link._openFileTimer = null;
+      }
+      // 图片缩略图 250ms lightbox 定时器取消（2026-11-30，双击=粘贴不放大）
+      const imgLink = target ? target.closest<HTMLElement & { _lightboxTimer?: number | null }>('.image-lightbox-link') : null;
+      if (imgLink && imgLink._lightboxTimer) {
+        clearTimeout(imgLink._lightboxTimer);
+        imgLink._lightboxTimer = null;
       }
     });
 
@@ -781,6 +858,71 @@ function renderHistory(
     more.textContent = `加载更多 · 剩余 ${normalItems.length - pageRendered} 条`;
     container.appendChild(more);
   }
+}
+
+/**
+ * 文件预览卡开合（2026-11-30，方案 §4.2）：👁 按钮点击 → 拉 get-file-preview（id-only）
+ * → 卡片内联展开/收起。展开态存 item._previewOpen（会话内存，同 _expanded 模式）。
+ * 内容渲染全在 renderFilePreviewCard（lightbox.js，textContent 强制，红线 3）。
+ */
+function toggleFilePreview(item: ClipboardItem, itemEl: HTMLElement, btn: HTMLButtonElement): void {
+  const w = window as unknown as {
+    renderFilePreviewCard?: (h: HTMLElement, r: unknown) => HTMLElement;
+    clipboardAPI?: { getFilePreview?: (id: string) => Promise<FilePreviewResultLike> };
+  };
+  const anchor = itemEl.querySelector('.file-preview-anchor') as HTMLElement | null;
+  if (!anchor || !w.renderFilePreviewCard || !w.clipboardAPI || !w.clipboardAPI.getFilePreview) return;
+
+  // 已展开 → 收起（再点 👁 收起；状态随条目引用存活）
+  const existing = anchor.querySelector('.file-preview-card');
+  if (existing) {
+    existing.remove();
+    item._previewOpen = false;
+    btn.title = '预览文件内容（前 50 行 / 元信息）';
+    return;
+  }
+
+  // 展开：先占位（加载中），拉到载荷后重渲染
+  item._previewOpen = true;
+  btn.title = '收起预览';
+  const loading = w.renderFilePreviewCard(anchor, { ok: true, kind: 'meta', name: item.name || '', error: undefined });
+  const loadingMeta = loading.querySelector('.file-preview-meta');
+  if (loadingMeta) loadingMeta.textContent = '加载中…';
+
+  w.clipboardAPI.getFilePreview(item.id).then((res) => {
+    // 竞态：卡片已收起/条目已重建 → 丢弃
+    if (!item._previewOpen) return;
+    const cur = anchor.querySelector('.file-preview-card');
+    if (cur) cur.remove();
+    const meta = res && typeof res === 'object' ? res : { ok: false, error: '预览载荷异常' };
+    if (meta && meta.fileCount === undefined && item.files && item.files.length > 1) {
+      meta.fileCount = item.files.length; // 多文件条目标注（方案 §4.2）
+    }
+    w.renderFilePreviewCard!(anchor, meta);
+  }).catch((err: unknown) => {
+    if (!item._previewOpen) return;
+    const cur = anchor.querySelector('.file-preview-card');
+    if (cur) cur.remove();
+    w.renderFilePreviewCard!(anchor, {
+      ok: false, name: item.name || '',
+      error: err && typeof (err as Error).message === 'string' ? (err as Error).message : '预览失败',
+    });
+  });
+}
+
+/** get-file-preview 返回（渲染层视图，结构与 lightbox.js FilePreviewResult 一致） */
+interface FilePreviewResultLike {
+  ok?: boolean;
+  kind?: 'text' | 'meta';
+  name?: string;
+  ext?: string;
+  size?: number;
+  mtime?: number;
+  text?: string;
+  truncated?: boolean;
+  totalLinesEst?: number;
+  error?: string;
+  fileCount?: number;
 }
 
 /**

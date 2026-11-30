@@ -100,6 +100,11 @@ const clipboardAPI = {
     ipcRenderer.invoke('copy-item-path', id) as Promise<IpcResult>,
   toggleItemPin: (id: string): Promise<IpcResult> =>
     ipcRenderer.invoke('toggle-pin', id) as Promise<IpcResult>,
+  // ========== 图片放大与文件预览（2026-11-30；红线 2：两 API 均只收 id，不收路径） ==========
+  getImageFull: (id: string): Promise<IpcResult> =>
+    ipcRenderer.invoke('get-image-full', id) as Promise<IpcResult>,
+  getFilePreview: (id: string): Promise<IpcResult> =>
+    ipcRenderer.invoke('get-file-preview', id) as Promise<IpcResult>,
   openPath: (path: string): Promise<IpcResult> =>
     ipcRenderer.invoke('open-path', path) as Promise<IpcResult>,
   getTagRules: (): Promise<unknown> => ipcRenderer.invoke('get-tag-rules'),

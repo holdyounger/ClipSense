@@ -1871,3 +1871,169 @@ body.mod-pass .hint {
   background: rgba(243, 156, 18, 0.15);
   border-color: rgba(255, 215, 0, 0.4);
 }
+
+/* ==================== 图片放大 lightbox（2026-11-30，方案 §4.1） ==================== */
+/* 同窗口 overlay：不新建窗口不夺焦；z-index 高于一切面板层（工具条/托盘浮层除外） */
+.lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: rgba(10, 12, 16, 0.86);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  animation: lightbox-fade-in 0.12s ease-out;
+}
+@keyframes lightbox-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.lightbox-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none; /* pointer 拖拽期间禁浏览器手势 */
+}
+.lightbox-stage:active {
+  cursor: grabbing;
+}
+.lightbox-img {
+  max-width: 92%;
+  max-height: 88%;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+  will-change: transform;
+  transform-origin: center center;
+}
+.lightbox-toolbar {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(24, 28, 34, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+}
+.lightbox-btn {
+  border: none;
+  background: transparent;
+  color: #e8eaf0;
+  font-size: 13px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.lightbox-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+.lightbox-close {
+  font-size: 15px;
+}
+.lightbox-badge {
+  color: #aab2c0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* actions 区 ⤢ 放大按钮（与既有 actions 按钮同语言） */
+.lightbox-zoom-btn {
+  cursor: pointer;
+}
+
+/* ==================== 文件预览卡（2026-11-30，方案 §4.2） ==================== */
+.file-preview-anchor:empty {
+  display: none;
+}
+.file-preview-card {
+  margin: 6px 0 2px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  animation: lightbox-fade-in 0.12s ease-out;
+}
+.file-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.file-preview-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-preview-badge {
+  flex: none;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(96, 165, 250, 0.18);
+  color: #7ab3ff;
+  letter-spacing: 0.5px;
+}
+.file-preview-meta {
+  color: #98a0ae;
+  font-size: 11px;
+}
+.preview--file-text {
+  margin: 6px 0 0 0;
+  padding: 8px;
+  max-height: 220px;
+  overflow: auto;
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 6px;
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre;
+  tab-size: 4;
+}
+.file-preview-truncated {
+  margin-top: 4px;
+  color: #d0a03a;
+  font-size: 11px;
+}
+.file-preview-error {
+  margin-top: 4px;
+  color: #e07b7b;
+  font-size: 11.5px;
+}
+.file-preview-actions {
+  margin-top: 8px;
+  display: flex;
+  gap: 8px;
+}
+.file-preview-actions button {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: #d5dae3;
+  font-size: 12px;
+  padding: 3px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.file-preview-actions button:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+/* 图片缩略图单击入口视觉反馈（plan §5 风险表：250ms 延迟感知对冲） */
+.preview--image.image-lightbox-link {
+  cursor: zoom-in;
+  border-radius: 6px;
+}
+.preview--image.image-lightbox-link:hover img {
+  filter: brightness(1.08);
+}

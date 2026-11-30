@@ -266,6 +266,8 @@ const crashDump = require('./crash-dump') as typeof import('./crash-dump');
 const { normalizeScale, normalizeHideMode, buildPetStageBounds, clampPetPosition, computePetIgnore, computePetHit, isInPetShowGrace, computeCtxPullBack, shouldShowPetTrayItems, isDebugMenuAllowed } = require('./pet-manager') as typeof import('./pet-manager');
 const { normalizeHex, deriveTheme, themeInjectScript, THEME_PRESETS } = require('./theme') as typeof import('./theme');
 const StatsModule = require('./stats') as typeof import('./stats');
+// 文件预览纯函数（2026-11-30 图片放大与文件预览）：分类/读取/格式化直测缝
+const fp = require('./file-preview') as typeof import('./file-preview');
 
 // ==================== 修饰键键态探针（2026-10-13，Alt 按住穿透） ====================
 // 面板 WS_EX_NOACTIVATE 不夺焦：用户按 Alt 时系统焦点在目标应用，渲染层收不到
@@ -2330,6 +2332,123 @@ window.__clipSenseBarHover = function (on) {
 
     // 置顶 toggle（2026-11-11 FR1/FR5）：monitor.togglePin 收敛于 pin-utils 纯函数
     ipcMain.handle('toggle-pin', (event, id: string) => this.monitor.togglePin(id));
+
+    // ==================== 图片放大与文件预览（2026-11-30，方案 §4） ====================
+    // 安全模型（红线 2）：两个 handler 均只收条目 id（对齐 copy-item id-only 模式），
+    // 主进程自查 history 取数据——渲染层永不传路径。
+
+    // 图片全尺寸下发（lightbox 专用）：内存 dataUrl 直返（storage.load 已全量挂回，
+    // 见 storage.ts load()；不读盘不解密）。D1A（小M 2026-11-30 拍板）：长边 >2048px
+    // 先降采样到 2048 再下发（8K 图 IPC 载荷 ~100MB → ~12MB），返回 downsampled 标记
+    // 供渲染层角标「已降采样」。红线 1 不受影响：本 handler 是单次按需响应，
+    // 全尺寸图不进 get-history / history-updated 列表载荷（S1 静态断言继续锁死）。
+    ipcMain.handle('get-image-full', (event, id: unknown) => {
+      if (typeof id !== 'string' || !id) {
+        return { ok: false, error: '参数非法' };
+      }
+      const item = this.monitor.getHistory().find(h => h.id === id && h.type === 'image');
+      if (!item) {
+        return { ok: false, error: '未找到该图片条目' };
+      }
+      if (!item.dataUrl) {
+        return { ok: false, error: '图片数据不可用（可能已被清理）' };
+      }
+      // D1A 降采样：长边 >2048 时 nativeImage resize 到 2048（等比）
+      let dataUrl = item.dataUrl;
+      let width = item.width || 0;
+      let height = item.height || 0;
+      let downsampled = false;
+      try {
+        const longEdge = Math.max(width, height);
+        if (longEdge > 2048) {
+          const img = nativeImage.createFromDataURL(item.dataUrl);
+          if (!img.isEmpty()) {
+            const resized = longEdge === width
+              ? img.resize({ width: 2048 })
+              : img.resize({ height: 2048 });
+            if (!resized.isEmpty()) {
+              dataUrl = resized.toDataURL();
+              width = resized.getSize().width;
+              height = resized.getSize().height;
+              downsampled = true;
+            }
+          }
+          // resize 失败兜底：原图直返（宁可大载荷不白屏）
+        }
+      } catch (err) {
+        console.warn(`[Spike] get-image-full 降采样失败，原图直返: ${(err as Error).message}`);
+      }
+      return {
+        ok: true,
+        dataUrl,
+        width,
+        height,
+        mimeType: item.mimeType,
+        size: item.size,
+        downsampled,
+      };
+    });
+
+    // 文件预览（内联预览卡专用）：id 查 file 条目 → 取第一个文件 → stat →
+    // 分类（白名单+64KB）/读取（50 行）纯函数在 file-preview.ts（可 node:test 直测）。
+    // 红线 3/5：只读不执行（无 shell/child_process/eval）；64KB+50 行双截断；
+    // NUL 嗅探命中降级 meta。读取 2s 超时兑底 meta（plan §5 风险表内建项）。
+    ipcMain.handle('get-file-preview', async (event, id: unknown) => {
+      if (typeof id !== 'string' || !id) {
+        return { ok: false, error: '参数非法' };
+      }
+      const item = this.monitor.getHistory().find(h => h.id === id && h.type === 'file');
+      if (!item) {
+        return { ok: false, error: '未找到该文件条目' };
+      }
+      const previewPath = item.files && item.files[0] ? item.files[0].path : (item.path || '');
+      if (!previewPath) {
+        return { ok: false, error: '条目无文件路径' };
+      }
+      try {
+        let stat: ReturnType<typeof fs.statSync>;
+        try {
+          stat = fs.statSync(previewPath);
+        } catch (_) {
+          return { ok: false, error: '文件不存在或已被移动' }; // 对齐 open-file-location 文案
+        }
+        const common = {
+          name: (item.files && item.files[0] && item.files[0].name) || item.name || previewPath,
+          ext: fp.extensionOf(previewPath),
+          size: stat.size,
+          mtime: stat.mtimeMs,
+          fileCount: item.files ? item.files.length : 1,
+        };
+        if (stat.isDirectory()) {
+          return { ok: true, kind: 'meta' as const, ...common }; // 目录不预览（方案 §6）
+        }
+        const cls = fp.classifyPreview(previewPath, stat.size, null);
+        if (cls.kind !== 'text') {
+          return { ok: true, kind: 'meta' as const, ...common };
+        }
+        // 文本类：只读前 64KB（整文件不读入——红线 5）+ 2s 超时兑底 meta
+        const readHeadAsync = new Promise<Buffer>((resolve, reject) => {
+          const fd = fs.openSync(previewPath, 'r');
+          try {
+            const buf = Buffer.alloc(fp.TEXT_MAX_BYTES);
+            const bytesRead = fs.readSync(fd, buf, 0, fp.TEXT_MAX_BYTES, 0);
+            resolve(buf.subarray(0, bytesRead));
+          } catch (e) {
+            reject(e);
+          } finally {
+            fs.closeSync(fd);
+          }
+        });
+        const timeoutP = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000));
+        const head = await Promise.race([readHeadAsync, timeoutP]);
+        if (!head) return { ok: true, kind: 'meta' as const, ...common }; // 超时兑底 meta
+        const headText = fp.readTextHead(head);
+        if (!headText) return { ok: true, kind: 'meta' as const, ...common }; // NUL 判二进制
+        return { ok: true, kind: 'text' as const, ...common, ...headText };
+      } catch (err) {
+        return { ok: false, error: `读取失败：${(err as Error).message}` };
+      }
+    });
 
     // 自定义标签规则（标签体系二期，2026-10-11）：CRUD 存 storage，变更广播渲染层
     ipcMain.handle('get-tag-rules', () => this.storage.getCustomRules());

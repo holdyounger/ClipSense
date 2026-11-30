@@ -69,6 +69,10 @@ interface Window {
     simulateInput: (id: string) => Promise<{ ok?: boolean; error?: string }>;
     removeItem: (id: string) => Promise<unknown>;
     toggleItemPin: (id: string) => Promise<{ ok?: boolean; pinned?: boolean; count?: number; error?: string }>;
+    /** 图片全尺寸（lightbox 专用；红线 2：只收 id） */
+    getImageFull: (id: string) => Promise<{ ok?: boolean; dataUrl?: string; width?: number; height?: number; mimeType?: string; size?: number; downsampled?: boolean; error?: string }>;
+    /** 文件预览（内联预览卡专用；红线 2：只收 id） */
+    getFilePreview: (id: string) => Promise<{ ok?: boolean; kind?: 'text' | 'meta'; name?: string; ext?: string; size?: number; mtime?: number; text?: string; truncated?: boolean; totalLinesEst?: number; error?: string; fileCount?: number }>;
     openFileLocation: (path: string) => Promise<{ ok?: boolean; error?: string } | null>;
     openExternal: (url: string) => Promise<{ ok?: boolean; error?: string } | null>;
     getFileIcon: (path: string) => Promise<string | null>;
@@ -1024,11 +1028,21 @@ searchInput.addEventListener('keydown', handleSearchEscape);
 
 // document 级键盘：
 // 1) Esc 兕底（见上，未展开时 handleSearchEscape 内部直接返回，无动作）；
+//    lightbox 活跃时（2026-11-30 图片放大）：lightbox.js 的 keydown 拦截器先于本
+//    监听注册（脚本加载序 index.html：lightbox.js → main.js），Esc 到达此处前已被
+//    stopImmediatePropagation 阻断（红线 6：不联动搜索收起/面板隐藏）；
+//    isLightboxActive 判定为冗余兕底（拦截器异常摘除时 Esc 不进搜索链）。
 // 2) Ctrl+F 直达搜索——面板持键盘焦点期间生效（不夺焦架构属性：无焦点时按键物理
 //    不可达属预期，落到前台应用；不做 globalShortcut，不做唤出自动聚焦）。
 //    已有词时仅重新聚焦（光标到末尾），不清词。
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' || e.keyCode === 27) handleSearchEscape(e);
+  if (e.key === 'Escape' || e.keyCode === 27) {
+    // lightbox 活跃：本监听已先被 lightbox 拦截器 stopImmediatePropagation，
+    // 此处 isLightboxActive 判定为幂等兕底（双保险，防拦截器被移除后残留触发）
+    const lightboxGate = (window as unknown as { isLightboxActive?: () => boolean });
+    if (typeof lightboxGate.isLightboxActive === 'function' && lightboxGate.isLightboxActive()) return;
+    handleSearchEscape(e);
+  }
   if ((APP_IS_MAC ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey
     && e.code === 'KeyF' && !e.isComposing) {
     if (typeof e.preventDefault === 'function') e.preventDefault();
@@ -1350,6 +1364,12 @@ if (window.clipboardAPI && typeof window.clipboardAPI.onModifierPassthrough === 
   window.clipboardAPI.onModifierPassthrough((active) => {
     if (active) document.body.classList.add('mod-pass');
     else document.body.classList.remove('mod-pass');
+    // overlay-active 基线同步（2026-11-30 图片放大）：主进程 Alt 穿透状态是
+    // overlay-active 的另一写入方；lightbox 开关恢复「打开前原值」须以最近值为基线
+    // （单点写入，lightbox.js readOverlayActiveBaseline 消费）
+    const w = window as unknown as { __overlayWasActive?: { value: boolean } };
+    if (!w.__overlayWasActive) w.__overlayWasActive = { value: false };
+    w.__overlayWasActive.value = active;
     // 穿透文案写 hintTextEl（徽章嵌入后与前三处同根因：整写 #hint 销毁内嵌徽章 DOM）
     if (hintTextEl) hintTextEl.innerHTML = active ? t('passthroughHint') : t('hintHtml');
   });
@@ -1446,6 +1466,10 @@ function openWelcomeOverlay({ title, version, btnText, persistent, textHtml }: {
   overlay.hidden = false; // CSS [hidden] 规则已锚定，属性切换即开合
   // BUG1（2026-10-11）：overlay（关于/欢迎页）打开期间挂起自动隐藏倒计时
   window.clipboardAPI.setOverlayActive(true);
+  // overlay-active 基线同步（2026-11-30 图片放大）：welcome overlay 也是写入方
+  const w = window as unknown as { __overlayWasActive?: { value: boolean } };
+  if (!w.__overlayWasActive) w.__overlayWasActive = { value: false };
+  w.__overlayWasActive.value = true;
 
   const onOverlayClick = (e: MouseEvent): void => { if (e.target === overlay) closeWelcomeOverlay(persistent); };
   const onCloseBtn = (): void => closeWelcomeOverlay(persistent);
@@ -1458,6 +1482,11 @@ function closeWelcomeOverlay(persistent: boolean): void {
   if (overlay) overlay.hidden = true;
   // BUG1（2026-10-11）：overlay 关闭后恢复自动隐藏（鼠标在外则重启倒计时）
   window.clipboardAPI.setOverlayActive(false);
+  // overlay-active 基线同步（2026-11-30 图片放大）：welcome 关闭回落 false
+  // 注意：这里不读 Alt 穿透态——主进程在下一次 modifier-passthrough 推送时会刷新基线
+  const w = window as unknown as { __overlayWasActive?: { value: boolean } };
+  if (!w.__overlayWasActive) w.__overlayWasActive = { value: false };
+  w.__overlayWasActive.value = false;
   if (persistent && window.clipboardAPI.setWelcomeShown) {
     window.clipboardAPI.setWelcomeShown().catch(() => { /* 回写失败不阻塞 */ });
   }
