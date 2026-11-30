@@ -649,7 +649,7 @@ describe('F. 窗口透明度渲染层迁移（CSS alpha 替代原生 setOpacity�
     const hoverBlock = css.match(/\.item:hover\s*\{[^}]*\}/);
     assert.ok(hoverBlock && /opacity:\s*1/.test(hoverBlock[0]), '悬停 item 恢复 100%');
     const headerBlock2 = css.match(/\.header\s*\{[^}]*\}/);
-    assert.ok(headerBlock2 && /rgba\(108,\s*92,\s*231,\s*var\(--win-alpha/.test(headerBlock2[0]), 'header 渐变消费 --win-alpha');
+    assert.ok(headerBlock2 && /color-mix\(in srgb,\s*var\(--title-start\)\s*calc\(var\(--win-alpha/.test(headerBlock2[0]), 'header 渐变消费 --win-alpha（2026-11-27 起走 --title-* + color-mix 链路，字面量已按 TH-12 清除）');
     assert.ok(/rgba\(42,\s*42,\s*50,\s*0\.25\)/.test(css), 'hint 固定低 alpha（#app 已承载 win-alpha，不得二次乘算）');
     assert.ok(!/calc\(0\.96\s*\*\s*var\(--win-alpha/.test(css), '禁止双层叠加（回归防护）');
   });
@@ -778,8 +778,8 @@ describe('I. 透明度覆盖收敛（footer/backtop/计数唯一位）', () => {
       'hover 图标转 accent-hover'
     );
     assert.ok(
-      /box-shadow:[^;]*rgba\(\s*108,\s*92,\s*231/.test(hover[0]),
-      'hover 发光（accent RGB 光晕）'
+      /box-shadow:[^;]*color-mix\(in srgb,\s*var\(--accent/.test(hover[0]),
+      'hover 发光（accent color-mix 光晕，2026-11-27 主题适配后消费变量）'
     );
     const ringHover = css.match(/\.back-top-btn:hover \.btt-ring-fill\s*\{[^}]*\}/);
     assert.ok(ringHover && /stroke:\s*var\(--accent-hover\)/.test(ringHover[0]),

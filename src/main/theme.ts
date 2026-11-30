@@ -34,12 +34,21 @@ export const THEME_PRESETS: ThemePreset[] = [
 ];
 
 export interface ThemeColors {
-  accent: string;       // 主色（main.css --accent / tray --brand）
-  accentHover: string;  // 提亮态
-  accentSoft: string;   // 主色的低透明填充（rgba）
-  brand: string;        // 托盘/技能窗口的 --brand（与 accent 同值）
-  brandSoft: string;    // 托盘 --brand-soft
-  hover: string;        // 托盘/技能窗口 --hover（低透明填充）
+  accent: string;
+  accentHover: string;
+  accentSoft: string;
+  brand: string;
+  brandSoft: string;
+  hover: string;
+  border: string;
+  titleStart: string;
+  titleEnd: string;
+}
+
+export interface ThemeOverrides {
+  themeColor: string | null;
+  themeBorderColor: string | null;
+  themeTitleColor: string | null;
 }
 
 /**
@@ -80,12 +89,26 @@ function lighten(hex: string, t: number): string {
     .toString(16).padStart(2, '0')).join('');
 }
 
+function darken(hex: string, t: number): string {
+  return '#' + rgbOf(hex).map((c) => Math.round(c * (1 - t))
+    .toString(16).padStart(2, '0')).join('');
+}
+
+export function mergeThemeOverrides(current: ThemeOverrides, update: { kind: string; color: unknown }): ThemeOverrides {
+  const next = { ...current };
+  const color = update && update.color == null ? null : normalizeHex(update && update.color);
+  if (update && update.kind === 'accent') next.themeColor = color;
+  else if (update && update.kind === 'border') next.themeBorderColor = color;
+  else if (update && update.kind === 'title') next.themeTitleColor = color;
+  return next;
+}
+
 /**
  * 由用户色号派生全部 CSS 变量值。null / 非法 → 默认紫。
  * 提亮比例：accentHover 0.25（按钮 hover）、brandSoft 0.35（描边/图标）——
  * 与既有紫色默认值 #a29bfe 的观感接近。
  */
-export function deriveTheme(input: string | null): ThemeColors {
+export function deriveTheme(input: string | null, overrides?: { border?: string | null; title?: string | null }): ThemeColors {
   const hex = normalizeHex(input) ?? DEFAULT_ACCENT;
   const [r, g, b] = rgbOf(hex);
   // 默认色精确沿用既有令牌（#a29bfe），确保「未自定义」时外观零变化；
@@ -98,6 +121,9 @@ export function deriveTheme(input: string | null): ThemeColors {
     brand: hex,
     brandSoft: isDefault ? '#a29bfe' : lighten(hex, 0.35),
     hover: `rgba(${r}, ${g}, ${b}, 0.09)`,
+    border: normalizeHex(overrides && overrides.border) ?? (isDefault ? '#3d3d48' : darken(hex, 0.55)),
+    titleStart: normalizeHex(overrides && overrides.title) ?? hex,
+    titleEnd: normalizeHex(overrides && overrides.title) ? darken(normalizeHex(overrides && overrides.title)!, 0.18) : darken(hex, 0.28),
   };
 }
 
@@ -113,6 +139,9 @@ export function themeInjectScript(colors: ThemeColors): string {
     ['--brand', colors.brand],
     ['--brand-soft', colors.brandSoft],
     ['--hover', colors.hover],
+    ['--border', colors.border],
+    ['--title-start', colors.titleStart],
+    ['--title-end', colors.titleEnd],
   ];
   const sets = vars.map(([k, v]) => `s.setProperty('${k}',${JSON.stringify(v)})`).join(';');
   return `(function(){var s=document.documentElement.style;${sets}})()`;
