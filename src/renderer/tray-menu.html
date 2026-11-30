@@ -156,6 +156,25 @@
      反馈从 15px 小方标提升到整行可辨；--accent-soft 由 themeVars 下发，换肤即变 */
   .item.checked { background: var(--accent-soft); }
   .item.checked:hover { background: var(--hover); }
+  /* 破坏性操作就地二次确认（2026-11-30）：首次点「清空历史」只把该行换成确认条，
+     确认按钮才回传 action。红色只用于不可逆动作，取消保持中性；不新增弹窗，
+     不触发窗口 resize，沿用固定高 + 零 setBounds 防闪策略。 */
+  .item.confirming {
+    display: block; min-height: 0; padding: 8px; cursor: default;
+    white-space: normal; border: 1px solid rgba(192,57,43,.28);
+    background: rgba(192,57,43,.05);
+  }
+  .item.confirming:hover { background: rgba(192,57,43,.05); }
+  .confirm-title { font-size: 12px; font-weight: 600; color: #b8372a; }
+  .confirm-msg { margin: 4px 0 8px; font-size: 10.5px; line-height: 1.45; color: var(--sub); }
+  .confirm-actions { display: flex; justify-content: flex-end; gap: 6px; }
+  .confirm-actions button {
+    padding: 4px 10px; border: 1px solid #d8d8dc; border-radius: 6px;
+    background: #fff; color: var(--ink); font-size: 11px; cursor: pointer;
+  }
+  .confirm-actions button:hover { border-color: var(--brand-soft); }
+  .confirm-actions .confirm-ok { border-color: #b8372a; background: #b8372a; color: #fff; font-weight: 600; }
+  .confirm-actions .confirm-ok:hover { background: #a53024; }
   /* 勾选/单选控件外观（2026-11-19）：原生 Menu 由 OS 画 checkbox/radio，HTML 浮窗
      以前只有裸 ✓/空 字符，状态难辨。这里画出方框/圆框，选中填充品牌色，一眼可辨。 */
   .item .mark {
@@ -576,7 +595,7 @@
     { key: 'pet', label: '桌宠', icon: 'pet',
       labels: ['点击桌宠时唤出面板', '桌宠大小', '桌宠形象'] },
     { key: 'system', label: '系统', icon: 'system',
-      labels: ['检查更新', '关于 ClipSense', '清空历史',
+      labels: ['检查更新', '关于 ClipSense', '清空历史', '撤销清空',
                '调试模式（主面板 DevTools）', '调试模式（桌宠 DevTools）', '调试模式（托盘菜单 DevTools）'] },
   ];
   function groupMatch(g, label) {
@@ -1102,6 +1121,12 @@
       if (n.action) {
         row.addEventListener('click', function () {
           if (closing) return;
+          // 退出是破坏性动作：走就地二次确认，取消不关窗；确认才带令牌回传。
+          if (n.confirm) {
+            if (row._confirming) return;
+            showRowConfirm(row, n, Array.prototype.slice.call(row.children));
+            return;
+          }
           ipcRenderer.send('tray-menu:action', n.action, undefined);
           requestClose();
         });
@@ -1386,9 +1411,72 @@
     return box;
   }
 
+  // 破坏性动作就地二次确认（2026-11-30）：首次点只展开确认条，
+  // 取消恢复原行；只有点「确认清空」才回传 action + confirmed=true。
+  // 行内替换而不是弹窗：透明托盘窗不产生新窗口 / 不触发 resize（防闪）。
+  function showRowConfirm(row, node, restoreNodes) {
+    if (row._confirming) return;
+    row._confirming = true;
+    row.classList.add('confirming');
+    row.innerHTML = '';
+
+    const cfg = node.confirm || {};
+    const box = document.createElement('div');
+    box.className = 'confirm-box';
+
+    const title = document.createElement('div');
+    title.className = 'confirm-title';
+    title.textContent = cfg.title || '确认执行此操作？';
+    const msg = document.createElement('div');
+    msg.className = 'confirm-msg';
+    msg.textContent = cfg.message || '此操作不可撤销。';
+
+    const actions = document.createElement('div');
+    actions.className = 'confirm-actions';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'confirm-cancel';
+    cancel.textContent = cfg.cancelText || '取消';
+    const ok = document.createElement('button');
+    ok.type = 'button';
+    ok.className = 'confirm-ok';
+    ok.textContent = cfg.okText || '确认';
+
+    const restore = function () {
+      if (row._confirming !== true) return;
+      row._confirming = false;
+      row.classList.remove('confirming');
+      row.innerHTML = '';
+      restoreNodes.forEach(function (el) { row.appendChild(el); });
+    };
+    cancel.addEventListener('click', function (e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      restore();
+    });
+    ok.addEventListener('click', function (e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      if (row._confirming !== true) return;
+      row._confirming = 'done'; // 防连点：确认条只提交一次
+      ok.disabled = true;
+      cancel.disabled = true;
+      ipcRenderer.send('tray-menu:action', node.action, undefined, true);
+      requestClose();
+    });
+
+    actions.appendChild(cancel);
+    actions.appendChild(ok);
+    box.appendChild(title);
+    box.appendChild(msg);
+    box.appendChild(actions);
+    row.appendChild(box);
+    if (cancel.focus) cancel.focus();
+  }
+
   function renderNode(node) {
     if (node.type === 'group') return renderGroup(node);
-    if (node.type === 'background-pattern') return makeBackgroundPatternPicker();
+    // 界面层两块大面板默认收起（2026-11-30）：外层 details 只在 renderNode 里套，
+    // picker 自身结构不变（测试直接调 makeThemePicker 等不受影响）。
+    if (node.type === 'background-pattern') return makeFold('pattern', '背景图案', makeBackgroundPatternPicker());
     if (node.type === 'separator') {
       const s = document.createElement('div');
       s.className = 'sep';

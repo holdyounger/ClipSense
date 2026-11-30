@@ -880,6 +880,12 @@ window.__clipSenseBarHover = function (on) {
         },
       },
       {
+        // 可撤销清空（2026-11-30）：仅清空后 60s 窗口内出现；恢复快照+清空后新条目。
+        label: '撤销清空',
+        visible: this.monitor.canUndoClear(),
+        click: () => this._undoClear(),
+      },
+      {
         label: '固定窗口',
         type: 'checkbox',
         checked: this.edgeDetector ? this.edgeDetector.isPinned : false,
@@ -919,7 +925,7 @@ window.__clipSenseBarHover = function (on) {
       },
       { type: 'separator' },
       { type: 'separator' },
-      { label: '退出', click: () => app.exit(0) },
+      { label: '退出', click: () => { this.monitor.finalizeClear(); this.monitor.flushSync(); app.exit(0); } },
     ];
   }
 
@@ -956,8 +962,14 @@ window.__clipSenseBarHover = function (on) {
    *  其余项无参。HTML 浮窗化后由渲染层回传 checked，_dispatchTrayAction 合成
    *  menuItem 传入，避免依赖 menuItem.checked 的开关全部 TypeError。 */
   _trayActions: Record<string, (menuItem?: { checked: boolean }) => void> = {};
+  /** 破坏性动作白名单（2026-11-30）：这些 action 必须带 confirmed=true 才执行。
+   *  渲染层首次点击只展开就地确认条，确认按钮再回传令牌；主进程兜底拦截，
+   *  避免误点或渲染层绕过确认。含「清空历史」与「退出」（退出会 finalizeClear
+   *  终结撤销窗口，刚清空后误点 = 永久丢失，必须与清空同级保护）。 */
+  _trayConfirmActions: Set<string> = new Set();
   _serializeTrayTemplate(): Record<string, unknown>[] {
     this._trayActions = {};
+    this._trayConfirmActions = new Set();
     let seq = 0;
     const serialize = (items: any[]): Record<string, unknown>[] => {
       const out: Record<string, unknown>[] = [];
@@ -989,6 +1001,32 @@ window.__clipSenseBarHover = function (on) {
           const id = 'act_' + (seq++);
           this._trayActions[id] = it.click;
           node.action = id;
+          // 破坏性动作下发确认配置给浮窗渲染就地二次确认条，
+          // 同时登记 action id，主进程只认带 confirmed=true 的回传。
+          if (it.label === '清空历史') {
+            node.confirm = {
+              title: '清空全部历史？',
+              message: '当前所有剪贴板记录都会被删除，清空后 60 秒内可从托盘「撤销清空」恢复，超时不可恢复。',
+              okText: '确认清空',
+              cancelText: '取消',
+            };
+            this._trayConfirmActions.add(id);
+          } else if (it.label === '退出') {
+            // 退出会 finalizeClear() 永久落实清空快照；撤销窗口内文案明确告警。
+            node.confirm = {
+              title: '退出 ClipSense？',
+              message: this.monitor && this.monitor.canUndoClear()
+                ? '退出会立即生效，并永久删除 60 秒撤销窗口内待恢复的历史，无法再撤销。'
+                : '剪贴板监听将停止，程序退出。',
+              okText: '确认退出',
+              cancelText: '取消',
+            };
+            this._trayConfirmActions.add(id);
+          } else if (it.confirm && typeof it.confirm === 'object') {
+            // 通用透传：菜单模板自带 confirm 的破坏性动作（如历史上限调小）走同一确认机制。
+            node.confirm = it.confirm;
+            this._trayConfirmActions.add(id);
+          }
         }
         if (it && Array.isArray(it.submenu) && it.submenu.length > 0) {
           node.children = serialize(it.submenu);
@@ -1003,8 +1041,10 @@ window.__clipSenseBarHover = function (on) {
   /** 执行渲染层回传的菜单动作（经 action id 查表，复用原 template click 函数）。
    *  checkbox/radio 项由渲染层带 checked 回传，这里合成 menuItem 传入，
    *  让 click:(menuItem)=>menuItem.checked 的开关真正生效（原生菜单语义对齐）。 */
-  _dispatchTrayAction(id: unknown, checked?: unknown): void {
+  _dispatchTrayAction(id: unknown, checked?: unknown, confirmed?: unknown): void {
     if (typeof id !== 'string') return;
+    // 破坏性动作（清空历史）：没有渲染层二次确认令牌就当没点，绝不执行。
+    if (this._trayConfirmActions.has(id) && confirmed !== true) return;
     const fn = this._trayActions[id];
     if (typeof fn === 'function') {
       try {
@@ -1012,6 +1052,12 @@ window.__clipSenseBarHover = function (on) {
         else fn();
       } catch (_) { /* 单项动作异常不阻断菜单 */ }
     }
+  }
+
+  /** 撤销清空（2026-11-30）：恢复清空前快照，保留清空后新增条目。 */
+  _undoClear(): void {
+    if (!this.monitor.undoClear()) return;
+    this.pushHistory();
   }
 
   /** 统一托盘菜单浮窗（2026-11-16 小M）：整份托盘菜单 HTML 化，沿用透明度弹窗观感。
@@ -3054,8 +3100,8 @@ window.__clipSenseBarHover = function (on) {
 
     // ========== 统一托盘菜单浮窗 IPC（2026-11-16 小M） ==========
     // 渲染层点击菜单项：带 action id 回传，主进程查表执行原 template click 函数
-    ipcMain.on('tray-menu:action', (_event: unknown, id: unknown, checked?: unknown) => {
-      this._dispatchTrayAction(id, checked);
+    ipcMain.on('tray-menu:action', (_event: unknown, id: unknown, checked?: unknown, confirmed?: unknown) => {
+      this._dispatchTrayAction(id, checked, confirmed);
     });
     // Esc / 失焦关闭整个托盘菜单浮窗
     ipcMain.on('tray-menu:close', () => {
@@ -3358,7 +3404,7 @@ window.__clipSenseBarHover = function (on) {
       const n = Number(v);
       if (isFinite(n) && n > 0) this._setPetScalePreset(n);
     });
-    ipcMain.on('pet:quit', () => app.exit(0));
+    ipcMain.on('pet:quit', () => { spikeApp.monitor.finalizeClear(); spikeApp.monitor.flushSync(); app.exit(0); });
     // 拖拽三段：start 记录偏移（并临时全穿透防鼠标出窗断链）/ move 30Hz 节流跟随 /
     // end clamp 落位 + 持久化 + 恢复命中语义。拖拽是用户手势非动画，渐进 setPosition
     // 是舞台纪律的记录在案例外（PRD §pet-manager 注）。
@@ -3923,8 +3969,11 @@ app.on('before-quit', () => {
   if (spikeApp.triggerWindow && !spikeApp.triggerWindow.isDestroyed()) {
     spikeApp.triggerWindow.destroy();
   }
+  spikeApp.monitor.finalizeClear(); // 退出即落实清空：不让撤销窗口跨重启复活已清数据
   spikeApp.monitor.stop();
   if (spikeApp.edgeDetector) spikeApp.edgeDetector.stop();
+  spikeApp._stopTrayMenuTopKeep();
+  if (spikeApp.themeAutoScheduler) spikeApp.themeAutoScheduler.dispose();
 });
 
 export = ClipboardSpikeApp;

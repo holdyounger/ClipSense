@@ -146,6 +146,11 @@ class ClipboardMonitor {
   _persistDebounceMs: number = 500;
   _persistTimer: ReturnType<typeof setTimeout> | null = null;
   _persistDirty: boolean = false;
+  /** 可撤销清空（2026-11-30）：清空后保留快照 N ms，期间磁盘仍写旧数据，
+   *  托盘「撤销清空」可恢复；超时 finalize 才真正落空并清图片文件。 */
+  _clearedSnapshot: MonitorHistoryItem[] | null = null;
+  _clearUndoMs: number = 60_000;
+  _clearFinalizeTimer: ReturnType<typeof setTimeout> | null = null;
   /** 图片快速指纹缓存（2026-10-22：避免每 tick 全量 toDataURL+toPNG 双编码阻塞主进程） */
   _lastImageDigest: { hash: string; cached: ClipboardReadResult } | null = null;
   /** Win32 剪贴板序号（2026-10-22）：koffi 惰性绑定；null/失败 = 退回全读路径 */
@@ -831,9 +836,80 @@ class ClipboardMonitor {
    * 清空
    */
   clear(): void {
+    const previous = this.history.slice();
+    if (!previous.length) {
+      this.history = [];
+      this._seenHashes.clear();
+      this._persist();
+      return;
+    }
+    // 延迟删除：旧数据留在快照里，磁盘在 finalize 前仍写「当前 + 快照」，
+    // 因此误点清空后有 60s 窗口可从托盘撤销，重启前退出会 finalize 落实清空。
+    this._clearedSnapshot = previous;
     this.history = [];
     this._seenHashes.clear();
+    if (this._clearFinalizeTimer) clearTimeout(this._clearFinalizeTimer);
+    this._clearFinalizeTimer = setTimeout(() => this.finalizeClear(), this._clearUndoMs);
     this._persist();
+  }
+
+  /** 清空是否仍在可撤销窗口内（托盘菜单据此显示「撤销清空」） */
+  canUndoClear(): boolean {
+    return !!(this._clearedSnapshot && this._clearedSnapshot.length);
+  }
+
+  /** 最终落实清空：丢弃快照后再落盘，storage.save 才会清掉孤儿图片文件 */
+  finalizeClear(): void {
+    if (!this._clearedSnapshot) return;
+    if (this._clearFinalizeTimer) {
+      clearTimeout(this._clearFinalizeTimer);
+      this._clearFinalizeTimer = null;
+    }
+    this._clearedSnapshot = null;
+    this._persist();
+  }
+
+  /** 撤销清空：快照 + 清空后新复制的条目合并回历史（按 id 去重，新→旧） */
+  undoClear(): boolean {
+    const snapshot = this._clearedSnapshot;
+    if (!snapshot || !snapshot.length) return false;
+    if (this._clearFinalizeTimer) {
+      clearTimeout(this._clearFinalizeTimer);
+      this._clearFinalizeTimer = null;
+    }
+    this._clearedSnapshot = null;
+    const ids = new Set<string>();
+    const merged = this.history.concat(snapshot).filter((item) => {
+      if (ids.has(item.id)) return false;
+      ids.add(item.id);
+      return true;
+    });
+    this.history = merged.length > this.maxHistory ? trimWithPinned(merged, this.maxHistory) : merged;
+    this._rebuildSeenHashes();
+    this._persist();
+    return true;
+  }
+
+  /** 从当前 history 重建内容去重集合（恢复/撤销共用） */
+  _rebuildSeenHashes(): void {
+    this._seenHashes = new Set();
+    for (const item of this.history) {
+      const src = this._hashSourceOfItem(item);
+      if (src !== undefined && src !== null && src !== '') {
+        this._seenHashes.add(this._hash(src));
+      }
+    }
+  }
+
+  /** 落盘内容：撤销窗口内把快照并进去，保证磁盘不会提前丢数据 */
+  _persistItems(): MonitorHistoryItem[] {
+    if (!this._clearedSnapshot || !this._clearedSnapshot.length) return this.history;
+    const ids = new Set<string>();
+    return this.history.concat(this._clearedSnapshot).filter((item) => {
+      if (ids.has(item.id)) return false;
+      ids.add(item.id);
+      return true;
+    });
   }
 
   /**
@@ -870,7 +946,8 @@ class ClipboardMonitor {
     this._persistDirty = false;
     if (this.storage && typeof this.storage.save === 'function') {
       try {
-        this.storage.save(this.history);
+        // 撤销窗口内写「当前 + 快照」，磁盘不会提前丢数据
+        this.storage.save(this._persistItems());
       } catch (err) {
         console.error(`[Monitor] 持久化失败: ${(err as Error).message}`);
       }
