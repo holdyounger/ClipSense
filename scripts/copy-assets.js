@@ -33,4 +33,15 @@ function copyDir(srcDir, destDir, isRoot) {
   }
 }
 copyDir(SRC, DEST, true);
-console.log(`[copy-assets] 复制 ${copied} 个静态资源（含子目录） → dist/renderer/`);
+
+// 主进程的纯 JS 工具（tsc 只编 .ts，不会搬运）：托盘图标生成器被 index.ts require，
+// 必须与 dist/main/index.js 同目录，否则运行时 require('./tray-icon') 失败。
+const MAIN_HELPERS = ['tray-icon.js'];
+const MAIN_SRC = path.join(__dirname, '..', 'src', 'main');
+const MAIN_DEST = path.join(__dirname, '..', 'dist', 'main');
+fs.mkdirSync(MAIN_DEST, { recursive: true });
+for (const name of MAIN_HELPERS) {
+  fs.copyFileSync(path.join(MAIN_SRC, name), path.join(MAIN_DEST, name));
+  copied++;
+}
+console.log(`[copy-assets] 复制 ${copied} 个静态资源（含子目录与主进程 JS 工具） → dist/`);

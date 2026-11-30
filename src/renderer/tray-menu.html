@@ -256,6 +256,78 @@
   .theme-overrides button { color: var(--brand); background: #fff; }
   .theme-overrides button:hover { background: var(--hover); }
 
+  /* 定时换色（2026-11-30）：并入主题色面板的可折叠区块，默认收起不撑高菜单 */
+  /* order:-1 让面板在视觉上置顶，DOM 仍 append 在末尾（既有 DOM 桩只实现 appendChild） */
+  .auto-details { order: -1; margin-bottom: 9px; padding-bottom: 7px; border-bottom: 1px solid var(--line); }
+  .auto-summary { display: flex; align-items: center; justify-content: space-between; cursor: pointer; font-size: 11px; font-weight: 500; list-style: none; }
+  .auto-summary::-webkit-details-marker { display: none; }
+  .auto-summary:hover { color: var(--brand); }
+  .auto-summary-state { font-size: 10px; font-weight: 400; color: var(--sub); }
+  .auto-body { padding-top: 7px; }
+  .auto-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+  .auto-row label { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 10.5px; color: var(--sub); }
+  .auto-switch { font-size: 11px !important; color: var(--ink) !important; }
+  .auto-body button {
+    min-height: 22px; padding: 0 6px; border: 1px solid var(--brand); border-radius: 5px;
+    background: #fff; color: var(--brand); cursor: pointer; font-size: 10px; white-space: nowrap;
+  }
+  .auto-body button:hover { background: var(--hover); }
+  .auto-body select, .auto-body input[type=number] {
+    height: 22px; padding: 0 3px; border: 1px solid #d8d8dc; border-radius: 5px;
+    background: #fff; font-size: 10.5px; color: var(--ink);
+  }
+  /* 原生 <select> 在透明无边框托盘浮窗里弹出的原生列表会被窗口层/穿透策略吞掉
+     （实机「间隔下拉框无法展开」）。保留原生元素承载值与 change 语义，视觉/交互
+     改用页内下拉：选项列表是当前渲染树的一部分，不依赖原生 popup 窗口。 */
+  .select-fallback { position: relative; display: block; width: 100%; min-width: 0; }
+  .select-fallback > select {
+    position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none;
+    left: 0; top: 0; padding: 0; border: 0;
+  }
+  .select-fallback-trigger {
+    display: block; width: 100%; height: 22px; padding: 0 18px 0 5px; overflow: hidden;
+    border: 1px solid #d8d8dc; border-radius: 5px; background: #fff;
+    font-size: 10.5px; color: var(--ink); text-align: left; text-overflow: ellipsis;
+    white-space: nowrap; cursor: pointer; position: relative;
+  }
+  .select-fallback-trigger::after {
+    content: ''; position: absolute; right: 6px; top: 8px; width: 5px; height: 5px;
+    border-right: 1px solid var(--sub); border-bottom: 1px solid var(--sub); transform: rotate(45deg);
+  }
+  .select-fallback-menu {
+    display: none; position: absolute; z-index: 60; left: 0; right: 0; top: calc(100% + 2px);
+    max-height: 176px; overflow-y: auto; padding: 2px; border: 1px solid #d8d8dc;
+    border-radius: 6px; background: #fff; box-shadow: 0 4px 12px rgba(0,0,0,.16);
+  }
+  .select-fallback.open .select-fallback-menu { display: block; }
+  .select-fallback-menu.up { top: auto; bottom: calc(100% + 2px); }
+  .select-fallback-option {
+    display: block; width: 100%; min-height: 22px; padding: 2px 5px; border: 0;
+    border-radius: 4px; background: #fff; color: var(--ink); font-size: 10.5px;
+    text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+  }
+  .select-fallback-option:hover, .select-fallback-option.active { background: var(--hover); color: var(--brand); }
+  /* 禁用态：原生 select/option 的 disabled 同步到页内触发器与选项（背景图案按图案类型动态禁用） */
+  .select-fallback.is-disabled .select-fallback-trigger, .select-fallback-trigger:disabled {
+    opacity: .5; cursor: default;
+  }
+  .select-fallback-option:disabled, .select-fallback-option.is-disabled { opacity: .45; cursor: default; }
+  .select-fallback-option:disabled:hover, .select-fallback-option.is-disabled:hover { background: #fff; color: var(--ink); }
+  .auto-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px; }
+  .auto-grid label { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 10px; color: var(--sub); }
+  .auto-grid select, .auto-grid input { width: 100%; }
+  .auto-mode-row { justify-content: flex-start; gap: 14px; }
+  .auto-list { padding-top: 5px; border-top: 1px solid var(--line); }
+  .auto-builtin { margin-bottom: 6px; }
+  .auto-builtin select { width: 100%; }
+  .auto-scheme-preview { display: flex; gap: 3px; margin-top: 4px; }
+  .auto-scheme-preview i { width: 14px; height: 9px; border-radius: 3px; border: 1px solid rgba(0,0,0,.1); }
+  .auto-custom-swatches { display: flex; flex-wrap: wrap; gap: 4px; min-height: 18px; }
+  .auto-color { min-width: 20px !important; height: 20px; padding: 0 4px !important; font-size: 10px !important; }
+  .auto-custom-add { display: flex; align-items: center; gap: 5px; margin-top: 6px; }
+  .auto-custom-add input[type=color] { width: 26px; height: 22px; padding: 0; border: 1px solid #d8d8dc; border-radius: 5px; background: none; cursor: pointer; }
+  .auto-status { margin-top: 6px; font-size: 10px; color: var(--sub); font-variant-numeric: tabular-nums; }
+
   .background-pattern-picker { width: 100%; padding: 7px 7px 5px; border-top: 1px solid var(--line); }
   .pattern-preset-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
   .pattern-preset { min-width: 0; min-height: 46px; padding: 4px; border: 1px solid #dedee5; border-radius: 8px; background: #fff; color: var(--ink); cursor: pointer; font-size: 10px; }
@@ -332,8 +404,135 @@
   let themeColor = null;
   let themeBorderColor = null;
   let themeTitleColor = null;
+  // 定时换色（2026-11-30）：结构与 main/theme-auto.ts 的 ThemeAutoConfig 同口径，
+  // 主进程下发的都是已净化配置，这里只做缺省合并，不重复实现校验规则。
+  const AUTO_DEFAULT = { enabled: false, mode: 'list', intervalSec: 60, source: 'builtin', schemeId: 'cool', colors: [], cursor: 0 };
+  let autoConfig = Object.assign({}, AUTO_DEFAULT);
+  let autoSchemes = [
+    { id: 'cool', name: '静谧冷调', colors: ['#6c5ce7', '#3b82f6', '#0ea5a5', '#22a06b', '#64748b'] },
+    { id: 'warm', name: '暖阳流转', colors: ['#f59e0b', '#ef4444', '#ec4899', '#f97316', '#eab308'] },
+    { id: 'candy', name: '马卡龙', colors: ['#f472b6', '#a78bfa', '#60a5fa', '#34d399', '#fbbf24'] },
+    { id: 'neon', name: '霓虹夜色', colors: ['#8b5cf6', '#06b6d4', '#f43f5e', '#84cc16', '#f59e0b'] },
+    { id: 'nature', name: '四季自然', colors: ['#22a06b', '#0ea5a5', '#6c5ce7', '#f59e0b', '#ef4444'] },
+  ];
+  let autoIntervals = [
+    { label: '30 秒', seconds: 30 }, { label: '1 分钟', seconds: 60 },
+    { label: '5 分钟', seconds: 300 }, { label: '15 分钟', seconds: 900 },
+    { label: '30 分钟', seconds: 1800 }, { label: '1 小时', seconds: 3600 },
+  ];
+  let autoNextAt = null;
+  let autoCountdownId = null;
+  let autoSyncUI = null; // 当前挂载的定时换色面板的同步函数（配置广播时调用）
   let backgroundPatternState = { patternId: 'none', density: 'sparse', strength: 'low', colorMode: 'follow-accent' };
   let backgroundPatternPickerCurrent = null;
+
+  // ===== 页内下拉（2026-11-30）：原生 <select> 在透明托盘浮窗里不弹列表 =====
+  // 保留 <select> 作为值/change 语义的载体，隐藏其原生 UI；触发器与选项列表全部
+  // 用普通 DOM 渲染在当前页面内，绕开原生 popup 的层/穿透/裁剪问题。
+  const selectFallbacks = [];
+  function fireChangeOn(el) {
+    if (typeof el.dispatchEvent === 'function' && typeof Event === 'function') {
+      try { el.dispatchEvent(new Event('change', { bubbles: true })); return; } catch (_) { }
+    }
+    if (typeof el.dispatch === 'function') el.dispatch('change');
+  }
+  function closeSelectFallbacks(except) {
+    selectFallbacks.forEach(function (f) {
+      if (f === except) return;
+      if (f.wrapper && f.wrapper.classList) f.wrapper.classList.remove('open');
+    });
+  }
+  if (typeof document !== 'undefined' && document.addEventListener && !document.__csSelectFallbackBound) {
+    document.__csSelectFallbackBound = true;
+    document.addEventListener('mousedown', function (e) {
+      let t = e && e.target;
+      while (t && t !== document) {
+        if (t.classList && t.classList.contains && t.classList.contains('select-fallback')) return;
+        t = t.parentNode;
+      }
+      closeSelectFallbacks(null);
+    }, true);
+  }
+  function selectLabel(selectEl) {
+    const opts = Array.prototype.slice.call((selectEl && selectEl.options) || []);
+    const hit = opts.filter(function (o) { return String(o.value) === String(selectEl && selectEl.value); })[0];
+    return hit ? (hit.textContent || hit.label || hit.value) : String((selectEl && selectEl.value) || '');
+  }
+  function placeSelectMenu(menu, trigger) {
+    if (!menu || !menu.classList || typeof trigger.getBoundingClientRect !== 'function') return;
+    menu.classList.remove('up');
+    try {
+      const tr = trigger.getBoundingClientRect();
+      const vr = view.getBoundingClientRect();
+      const need = Math.min(176, Math.max(44, (menu.children ? menu.children.length : 0) * 24));
+      if (vr.bottom - tr.bottom < need && tr.top - vr.top > need) menu.classList.add('up');
+    } catch (_) { /* 沙箱/隐藏态量不到就默认向下 */ }
+  }
+  function installSelectFallback(selectEl, wrapper) {
+    if (!selectEl || !wrapper || typeof wrapper.querySelector !== 'function') return;
+    const trigger = wrapper.querySelector('.select-fallback-trigger');
+    const menu = wrapper.querySelector('.select-fallback-menu');
+    const opts = Array.prototype.slice.call((selectEl && selectEl.options) || []);
+    if (menu && typeof menu.innerHTML === 'string') {
+      menu.innerHTML = '';
+      opts.forEach(function (o) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'select-fallback-option';
+        if (b.dataset) b.dataset.value = o.value;
+        b.textContent = o.textContent || o.label || o.value;
+        b.addEventListener('click', function (e) {
+          if (e && e.stopPropagation) e.stopPropagation();
+          // 原生 option 的禁用态必须同步：背景图案的「明显」等组合非法时不能选。
+          if (o.disabled || selectEl.disabled) return;
+          selectEl.value = o.value;
+          fireChangeOn(selectEl);
+          closeSelectFallbacks(null);
+        });
+        menu.appendChild(b);
+      });
+    }
+    function refresh() {
+      if (trigger) {
+        trigger.textContent = selectLabel(selectEl);
+        // 同步整控件禁用态：trigger 不可点、样式置灰。
+        if (typeof trigger.disabled === 'boolean') trigger.disabled = !!selectEl.disabled;
+        if (wrapper.classList) wrapper.classList.toggle('is-disabled', !!selectEl.disabled);
+      }
+      if (menu && Array.prototype.forEach) {
+        Array.prototype.forEach.call(menu.children || [], function (b, i) {
+          if (b.classList) b.classList.toggle('active', String(b.dataset && b.dataset.value) === String(selectEl.value));
+          // option 禁用态：复刻原生 <option disabled>，非法组合点不动。
+          const opt = opts[i];
+          if (b.classList && opt) b.classList.toggle('is-disabled', !!opt.disabled);
+          if (typeof b.disabled === 'boolean' && opt) b.disabled = !!opt.disabled;
+        });
+      }
+    }
+    if (trigger) {
+      trigger.addEventListener('click', function (e) {
+        if (e && e.stopPropagation) e.stopPropagation();
+        const isOpen = wrapper.classList && wrapper.classList.contains && wrapper.classList.contains('open');
+        closeSelectFallbacks(null);
+        if (!isOpen && wrapper.classList) { wrapper.classList.add('open'); placeSelectMenu(menu, trigger); }
+      });
+      trigger.addEventListener('keydown', function (e) {
+        if (e && e.key === 'Escape' && wrapper.classList && wrapper.classList.contains('open')) {
+          if (e.stopPropagation) e.stopPropagation();
+          closeSelectFallbacks(null);
+        }
+      });
+    }
+    const fallback = { wrapper: wrapper, refresh: refresh };
+    selectFallbacks.push(fallback);
+    wrapper._selectFallback = fallback;
+    refresh();
+    return fallback;
+  }
+  function refreshSelectFallbacks(root) {
+    if (!root || !root._selectFallbacks) return;
+    root._selectFallbacks.forEach(function (f) { if (f && f.refresh) f.refresh(); });
+  }
 
   // 聚合编排（2026-11-16）：把主进程下发的扁平菜单编排成「常驻项 + 折叠分组」。
   // 高频项常驻菜单层，其余按语义归入 4 组（D 形态下每组 = 段条的一段）；
@@ -597,7 +796,7 @@
       '<div class="s-head"><span class="s-title">主题色</span><span class="s-val theme-hex"></span></div>' +
       '<div class="theme-preview"><span class="theme-swatch"></span>' +
       '<input type="color" class="theme-native" title="打开取色器">' +
-      '<span class="theme-tip">色板或 RGB 自定义，即时生效</span></div>' +
+      '<span class="theme-tip">色板或 RGB 自定义，即时生效；手动改色会停止定时切换</span></div>' +
       '<div class="theme-swatches"></div>' +
       '<div class="rgb-row">' +
       '<label>R<input type="number" class="rgb-r" min="0" max="255"></label>' +
@@ -680,6 +879,9 @@
     nativeEl.addEventListener('change', function (e) { e.stopPropagation(); commit(nativeEl.value); });
     resetBtn.addEventListener('click', function (e) { e.stopPropagation(); commit(null); });
     syncUI();
+    // 定时换色并入同一面板（2026-11-30）：CSS order:-1 视觉置顶，滚动到「主题色」
+    // 即见开关；手动改色由主进程自动停表。DOM 仍 append 末尾，兼容既有渲染桩。
+    box.appendChild(makeThemeAutoPanel());
     return box;
   }
 
@@ -1154,6 +1356,7 @@
     if (cfg && 'themeBorderColor' in cfg) themeBorderColor = normalizeHex(cfg.themeBorderColor);
     if (cfg && 'themeTitleColor' in cfg) themeTitleColor = normalizeHex(cfg.themeTitleColor);
     if (cfg && Array.isArray(cfg.themePresets) && cfg.themePresets.length) themePresets = cfg.themePresets;
+    if (cfg && cfg.themeAuto) applyAutoPayload({ config: cfg.themeAuto, schemes: cfg.autoSchemes, intervals: cfg.autoIntervals });
     applyThemeVars(themeColor); // 浮窗自身也换肤（改色后未重开的窗口由 theme:changed 兜底）
     resetMeasureCache(); // 每次 init 强制首发：弹出握手依赖 resize 消息，去抖不得拦隐藏态首发
     closing = false;
@@ -1189,6 +1392,11 @@
       themeBorderColor = normalizeHex(color.themeBorderColor);
       themeTitleColor = normalizeHex(color.themeTitleColor);
     } else themeColor = normalizeHex(color);
+    if (color && typeof color === 'object' && color.byAuto) {
+      // 自动换色每次落地都重置倒计时（游标广播也会带来 theme:auto:changed）
+      autoNextAt = Date.now() + autoConfig.intervalSec * 1000;
+      updateAutoStatus();
+    }
     applyThemeVars(themeColor);
     // 选择器在「界面」段内容区里，从 document 全局找（当前层不一定挂着）
     const picker = document.querySelector('.theme-box');
@@ -1209,10 +1417,14 @@
     }
   });
 
+  // 定时换色配置变更（开关/周期/方案/游标）：主进程是唯一权威，浮窗被动同步
+  ipcRenderer.on('theme:auto:changed', function (_e, payload) { applyAutoPayload(payload); });
+
   // 主动对账：init 事件若在监听挂载前发出时不丢值
   ipcRenderer.invoke('opacity:get').then(function (o) {
     if (o) opacity = { pinned: o.pinned, passthrough: o.passthrough };
   }).catch(function () {});
+  ipcRenderer.invoke('theme:auto:get').then(function (p) { applyAutoPayload(p); }).catch(function () {});
 
   // 透明区域动态穿透（2026-11-27）：Windows 下透明窗 alpha-0 区域不保证点击穿透，
   // 窗体大于内容包络时透明区会吃掉本该落到下层应用的点击。

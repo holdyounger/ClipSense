@@ -152,6 +152,8 @@ interface IndexTray {
   displayBalloon: (options: { title: string; content: string; icon: string; iconType: string }) => void;
   /** 托盘图标屏幕矩形：浮层定位锚点（2026-11-16 透明度浮层） */
   getBounds: () => { x: number; y: number; width: number; height: number };
+  /** 主题色热更新时替换图标（2026-11-30） */
+  setImage: (image: unknown) => void;
 }
 
 /** 标签设置（storage.getTagSettings 返回的结构化视图；TagSettings 本体在 storage.ts 模块作用域） */
@@ -306,7 +308,10 @@ const { WINDOW_WIDTH, WINDOW_HEIGHT } = require('./window-dims') as typeof impor
 const crashDump = require('./crash-dump') as typeof import('./crash-dump');
 const { normalizeScale, normalizeHideMode, buildPetStageBounds, clampPetPosition, computePetIgnore, computePetHit, isInPetShowGrace, computeCtxPullBack, shouldShowPetTrayItems, isDebugMenuAllowed } = require('./pet-manager') as typeof import('./pet-manager');
 const { normalizeHex, deriveTheme, themeInjectScript, THEME_PRESETS } = require('./theme') as typeof import('./theme');
+// 主题色定时自动切换（2026-11-30）：配置净化 + 取色 + 调度器均为纯逻辑，无 Electron 依赖
+const { normalizeAutoConfig, pickNextColor, AUTO_SCHEMES, INTERVAL_PRESETS, ThemeAutoScheduler } = require('./theme-auto') as typeof import('./theme-auto');
 const { DEFAULT_BACKGROUND_PATTERN, normalizeBackgroundPattern, updateBackgroundPattern } = require('./background-pattern') as typeof import('./background-pattern');
+const { DEFAULT_ACCENT: TRAY_ICON_DEFAULT_ACCENT, renderTrayIconPng } = require('./tray-icon') as typeof import('./tray-icon');
 const StatsModule = require('./stats') as typeof import('./stats');
 // 文件预览纯函数（2026-11-30 图片放大与文件预览）：分类/读取/格式化直测缝
 const fp = require('./file-preview') as typeof import('./file-preview');
@@ -459,6 +464,8 @@ class ClipboardSpikeApp {
   _menuReflowAt: number = 0;
   _petCtxHold: boolean = false; // 临时验证用：true 时失焦轮询暂停
   _altRescueId: ReturnType<typeof setInterval> | null = null; // Alt 残留自愈轮询（2026-10-15）
+  /** 主题色定时自动切换调度器（2026-11-30）：init() 创建，before-quit 释放 */
+  themeAutoScheduler: InstanceType<typeof ThemeAutoScheduler> | null = null;
   _petCtxDir: { dirH: 'l' | 'r'; dirV: 'u' | 'd' } = { dirH: 'l', dirV: 'u' }; // 菜单打开期间的固定边方向（2026-10-15）
 
   constructor() {
@@ -671,14 +678,16 @@ window.__clipSenseBarHover = function (on) {
     // 幂等守卫（2026-10-13 桌宠模式引入重建）：模式切换刷新单选态需重建菜单，
     // 销毁旧托盘防图标泄漏（原实现一次性创建，重建语义随桌宠功能引入）
     if (this.tray && !this.tray.isDestroyed()) this.tray.destroy();
-    // 托盘图标（16x16，Windows 推荐；@2x 供高分屏）
-    const iconPath = path.join(__dirname, '../renderer/tray-icon.png');
-    let icon = nativeImage.createFromPath(iconPath);
-    if (process.platform === 'win32') {
-      icon = icon.resize({ width: 16, height: 16 });
-    } else if (process.platform === 'darwin') {
-      // macOS 菜单栏：18×18（系统按 Retina 缩放；彩色图标不启用 template 模式）
-      icon = icon.resize({ width: 18, height: 18 });
+    // 托盘图标（2026-11-30 B 版）：圆角方块 + 白色 C，按当前主题色实时生成。
+    // 1x/2x 双表示一次注入：高 DPI 不再把 16px 位图拉伸（静态 PNG 仅作兜底）。
+    let icon: any;
+    try {
+      icon = this._buildTrayImage();
+    } catch (_) {
+      const iconPath = path.join(__dirname, '../renderer/tray-icon.png');
+      icon = nativeImage.createFromPath(iconPath);
+      if (process.platform === 'win32') icon = icon.resize({ width: 16, height: 16 });
+      else if (process.platform === 'darwin') icon = icon.resize({ width: 18, height: 18 });
     }
     // 兜底：图标加载失败时用空图标（避免崩溃）
     if (icon.isEmpty()) {
@@ -697,6 +706,33 @@ window.__clipSenseBarHover = function (on) {
       // Windows/Linux：保留左键切换面板，右键弹浮窗菜单
       this.tray!.on('click', () => this.toggleWindow());
     }
+  }
+
+  /** 按当前主题色生成托盘图标 NativeImage（B 版徽标：圆角方块 + 白色 C）。
+   *  16px/32px 两份 PNG 作为 scaleFactor=1/2 表示一次注入：高 DPI 直接用 2x 位图，
+   *  不再走「静态 16px 拉伸」那条糊路径。hex 覆盖用于换色即时生效。 */
+  _buildTrayImage(hexOverride?: string | null): any {
+    const hex = normalizeHex(hexOverride ?? this._getThemeColor()) || TRAY_ICON_DEFAULT_ACCENT;
+    const small = renderTrayIconPng(16, hex);
+    const large = renderTrayIconPng(32, hex);
+    try {
+      const image = nativeImage.createFromBuffer(small);
+      image.addRepresentation({ scaleFactor: 1, buffer: small, width: 16, height: 16 });
+      image.addRepresentation({ scaleFactor: 2, buffer: large, width: 32, height: 32 });
+      return image;
+    } catch (_) {
+      // 老版本 Electron 不支持 addRepresentation 时退化为单 1x 图，功能不受影响
+      return nativeImage.createFromBuffer(small);
+    }
+  }
+
+  /** 主题色变更热更新托盘图标；无效托盘/旧测试桩静默跳过。 */
+  _applyTrayIconTheme(hex?: string | null): void {
+    try {
+      if (!this.tray) return;
+      if (typeof this.tray.isDestroyed === 'function' && this.tray.isDestroyed()) return;
+      this.tray.setImage(this._buildTrayImage(hex));
+    } catch (_) { /* 托盘销毁竞态静默 */ }
   }
 
   /** 托盘菜单模板（原 Menu.buildFromTemplate 数组原地搬移，click 业务逻辑零改动）。
@@ -2164,17 +2200,60 @@ window.__clipSenseBarHover = function (on) {
     this._setThemeOverride('accent', input);
   }
 
-  _setThemeOverride(kind: 'accent' | 'border' | 'title', input: unknown): void {
+  /** byAuto=true 表示来自定时器：保留自动开关并打标记，供浮窗重置倒计时；
+   *  用户手动改主色（accent）时先停表，再持久化/广播。 */
+  _setThemeOverride(kind: 'accent' | 'border' | 'title', input: unknown, byAuto = false): void {
     const key = kind === 'accent' ? 'themeColor' : kind === 'border' ? 'themeBorderColor' : 'themeTitleColor';
     const hex = input == null ? null : normalizeHex(input);
+    if (kind === 'accent' && !byAuto) this._stopThemeAutoByManualChange();
     // 兼容既有 themeColor 持久化口径：_writeConfig({ themeColor: hex })
     try { this.storage._writeConfig({ [key]: hex }); } catch (_) { /* 持久化失败不阻断 */ }
     for (const w of BrowserWindow.getAllWindows()) this._hookThemeInjection(w);
-    const state = this._getThemeOverrides();
+    const state = { ...this._getThemeOverrides(), byAuto };
     for (const w of BrowserWindow.getAllWindows()) {
       // legacy broadcast shape: w.webContents.send('theme:changed', hex)
       if (!w.isDestroyed()) w.webContents.send('theme:changed', state);
     }
+    // 托盘图标跟随主题色（2026-11-30）：手动改色与定时换色都走本入口，
+    // 包括恢复默认（state.themeColor=null → 回落默认紫）。
+    this._applyTrayIconTheme(state.themeColor);
+  }
+
+  // ========== 主题色定时自动切换（2026-11-30） ==========
+  /** 读取配置：缺字段/脏数据一律由 normalizeAutoConfig 收敛到默认值 */
+  _getThemeAutoConfig(): ReturnType<typeof normalizeAutoConfig> {
+    try { return normalizeAutoConfig(this.storage._readConfig().themeAuto); }
+    catch (_) { return normalizeAutoConfig(null); }
+  }
+
+  /** 合并写入配置 → 重启调度器 → 广播给所有托盘浮窗（含下次切换时刻） */
+  _setThemeAutoConfig(patch: unknown): void {
+    const current = this._getThemeAutoConfig();
+    const extra = patch && typeof patch === 'object' && !Array.isArray(patch)
+      ? patch as Record<string, unknown>
+      : {};
+    const next = normalizeAutoConfig({ ...current, ...extra });
+    try { this.storage._writeConfig({ themeAuto: next }); } catch (_) { /* 持久化失败不阻断切换 */ }
+    this.themeAutoScheduler?.configure(next);
+    const broadcast = { config: next, nextAt: this.themeAutoScheduler?.nextAt() ?? null };
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send('theme:auto:changed', broadcast);
+    }
+  }
+
+  /** 启动调度器：定时器回调里先记游标、再由 _setThemeOverride 广播换色（byAuto 不关表） */
+  _initThemeAuto(): void {
+    this.themeAutoScheduler = new ThemeAutoScheduler((color, cursor) => {
+      this._setThemeAutoConfig({ cursor });
+      this._setThemeOverride('accent', color, true);
+    });
+    this.themeAutoScheduler.configure(this._getThemeAutoConfig());
+  }
+
+  /** 用户手动改主题色 → 停掉自动切换，避免刚选的颜色马上被下一轮覆盖 */
+  _stopThemeAutoByManualChange(): void {
+    if (!this._getThemeAutoConfig().enabled) return;
+    this._setThemeAutoConfig({ enabled: false });
   }
 
   /** 单窗口注入主题 CSS 变量（渲染层 :root 默认值被内联 style 覆盖） */
@@ -2998,6 +3077,21 @@ window.__clipSenseBarHover = function (on) {
       if (p && typeof p === 'object') this._setThemeOverride(p.kind || 'accent', p.color);
       else this._setThemeColor(p);
     });
+    // 定时换色：读取配置 + 内置方案 + 档位表 + 下次切换时刻（invoke 供浮窗主动对账）
+    ipcMain.handle('theme:auto:get', () => ({
+      config: this._getThemeAutoConfig(),
+      schemes: AUTO_SCHEMES,
+      intervals: INTERVAL_PRESETS,
+      nextAt: this.themeAutoScheduler?.nextAt() ?? null,
+    }));
+    // 局部配置写入（enabled/mode/intervalSec/source/schemeId/colors/cursor 均可partial）
+    ipcMain.on('theme:auto:set', (_event: unknown, patch: unknown) => { this._setThemeAutoConfig(patch); });
+    // 「立即换一个」：无论自动开关是否开启都走一次取色，不改变开关与周期
+    ipcMain.on('theme:auto:next', () => {
+      const { color, cursor } = pickNextColor(this._getThemeAutoConfig(), this._getThemeColor());
+      this._setThemeAutoConfig({ cursor });
+      this._setThemeOverride('accent', color, true);
+    });
     // 新窗口创建后首帧注入主题变量（覆盖各 HTML :root 的硬编码默认值）
     app.on('browser-window-created', (_e: unknown, win: MenuWindowWindow) => {
       this._hookThemeInjection(win);
@@ -3516,6 +3610,8 @@ window.__clipSenseBarHover = function (on) {
 
     // 主题色启动应用（2026-11-19）：已创建窗口主动注入；后续窗口走 browser-window-created 钩子
     this._applyThemeToWindows();
+    // 定时换色启动（2026-11-30）：从 config.themeAuto 恢复开关与周期
+    this._initThemeAuto();
 
     // 初始化边缘检测器（贴边 / 自动隐藏 / 鼠标唤出）
     // createWindow() 已同步创建两窗口；! 为类型收窄（运行时恒非空）
