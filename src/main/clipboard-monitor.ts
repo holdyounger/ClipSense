@@ -1131,8 +1131,12 @@ class ClipboardMonitor {
   setMaxHistory(max: number): void {
     this.maxHistory = max;
     if (this.history.length > this.maxHistory) {
-      this.history = this.history.slice(0, this.maxHistory);
-      this._persist();
+      // 与写入路径（tick 486）同口径：固定条目受 PIN_LIMIT 保护，裸 slice 会误删置顶项。
+      const trimmed = trimWithPinned(this.history, this.maxHistory);
+      if (trimmed.length !== this.history.length || trimmed.some((it, i) => it !== this.history[i])) {
+        this.history = trimmed;
+        this._persist();
+      }
     }
   }
 }

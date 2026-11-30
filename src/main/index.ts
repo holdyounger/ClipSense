@@ -2146,8 +2146,10 @@ window.__clipSenseBarHover = function (on) {
   }
 
   /**
-   * 托盘「检查更新」入口：走同一链路，结果用系统通知反馈（简单优先）。
-   * 检查 → （有更新）直接后台下载 → 下载完成后再次通知用户手动触发安装
+   * 托盘「检查更新」入口（2026-11-30 修复）：只检查 + 下载，绝不静默安装/重启。
+   * 原实现检查到新版本就直接 installUpdate() + app.quit()，用户以为只是「检查」
+   * 结果程序被替换重启，且 before-quit 会 finalizeClear() 终结撤销窗口。
+   * 现改为下载完成后弹模态确认，用户明确点「安装并重启」才执行安装。
    * 失败路径全部结构化捕获，不允许未处理 rejection。
    */
   async _checkUpdateFromTray() {
@@ -2178,11 +2180,34 @@ window.__clipSenseBarHover = function (on) {
           : `已是最新版本 v${r.currentVersion}`);
         return;
       }
-      notify(`发现新版本 v${r.latestVersion}，开始下载…（完成后将自动安装并重启）`);
+      notify(`发现新版本 v${r.latestVersion}，开始下载…`);
       // hasUpdate 分支契约保证 downloadUrl 存在（pickInstallerAsset 命中）
       const dl = await updater.downloadUpdate(r.downloadUrl!);
       if (!dl.ok) { notify(`下载失败：${dl.error}`); return; }
-      notify(`下载完成，正在静默安装 v${r.latestVersion}…完成后将自动重启`);
+      // 下载完成不直接安装：模态确认，明确告知会退出并终结撤销窗口。
+      // 模态框由主进程弹，不受透明托盘浮窗的原生弹窗失效问题影响。
+      let installNow = false;
+      try {
+        const undoWarning = this.monitor && this.monitor.canUndoClear()
+          ? '\n\n注意：当前有 60 秒撤销窗口内的历史，安装会永久删除这些待恢复记录。'
+          : '';
+        const answer = await dialog.showMessageBox({
+          type: 'info',
+          title: '更新已下载',
+          message: `v${r.latestVersion} 已下载完成，是否现在安装？`,
+          detail: '安装将关闭 ClipSense，并由安装程序替换为新版本后自动重启。' + undoWarning,
+          buttons: ['安装并重启', '稍后再说'],
+          defaultId: 1, // 默认「稍后再说」，避免误点直接安装
+          cancelId: 1,
+          noLink: true,
+        });
+        installNow = answer && answer.response === 0;
+      } catch (err) {
+        notify(`无法弹出安装确认：${(err as Error).message}`);
+        return;
+      }
+      if (!installNow) { notify(`v${r.latestVersion} 已下载，可在设置中稍后安装`); return; }
+      notify(`正在静默安装 v${r.latestVersion}…完成后将自动重启`);
       // dl.ok 已短路检查；filePath 在 ok 分支恒存在（DownloadResult 契约）
       const inst = updater.installUpdate(dl.filePath!);
       if (!inst.ok) notify(`安装失败：${inst.error}`);
@@ -2197,16 +2222,29 @@ window.__clipSenseBarHover = function (on) {
   _buildMaxHistorySubmenu() {
     const options = [100, 200, 500, 1000, 5000];
     const current = this.monitor ? this.monitor.maxHistory : 500;
-    return options.map(opt => ({
-      label: `${opt} 条`,
-      type: 'radio',
-      checked: current === opt,
-      click: () => {
+    return options.map(opt => {
+      const node: Record<string, unknown> = {
+        label: `${opt} 条`,
+        type: 'radio',
+        checked: current === opt,
+      };
+      // 调小上限会不可逆裁剪历史（含超出 PIN_LIMIT 的置顶项），要求就地二次确认。
+      // 调大与点当前值不触发裁剪，直接生效。
+      if (opt < current) {
+        node.confirm = {
+          title: `历史上限改为 ${opt} 条？`,
+          message: `超出 ${opt} 条的旧记录会被永久裁剪（置顶项最多保留 10 条），此操作不可撤销。`,
+          okText: '确认调整',
+          cancelText: '取消',
+        };
+      }
+      node.click = () => {
         this.monitor.setMaxHistory(opt);
         this.storage.setMaxHistory(opt);
         this.pushHistory();
-      },
-    }));
+      };
+      return node;
+    });
   }
 
   /**
