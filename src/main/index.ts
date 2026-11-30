@@ -265,6 +265,7 @@ const { WINDOW_WIDTH, WINDOW_HEIGHT } = require('./window-dims') as typeof impor
 const crashDump = require('./crash-dump') as typeof import('./crash-dump');
 const { normalizeScale, normalizeHideMode, buildPetStageBounds, clampPetPosition, computePetIgnore, computePetHit, isInPetShowGrace, computeCtxPullBack, shouldShowPetTrayItems, isDebugMenuAllowed } = require('./pet-manager') as typeof import('./pet-manager');
 const { normalizeHex, deriveTheme, themeInjectScript, THEME_PRESETS } = require('./theme') as typeof import('./theme');
+const { DEFAULT_BACKGROUND_PATTERN, normalizeBackgroundPattern, updateBackgroundPattern } = require('./background-pattern') as typeof import('./background-pattern');
 const StatsModule = require('./stats') as typeof import('./stats');
 // 文件预览纯函数（2026-11-30 图片放大与文件预览）：分类/读取/格式化直测缝
 const fp = require('./file-preview') as typeof import('./file-preview');
@@ -778,6 +779,9 @@ window.__clipSenseBarHover = function (on) {
         label: '主题色…',
       },
       {
+        label: '背景图案…',
+      },
+      {
         // 2026-11-16 小M：固定档透明度滑块（序列化为 slider 节点内嵌到统一浮窗）
         label: '固定透明度…',
       },
@@ -834,6 +838,11 @@ window.__clipSenseBarHover = function (on) {
       for (const it of items) {
         if (it && it.visible === false) continue; // 模式门控：不可见项直接剔除
         if (it && it.type === 'separator') { out.push({ type: 'separator' }); continue; }
+        // 背景图案入口 → 主题设置浮层节点。
+        if (it && it.label === '背景图案…') {
+          out.push({ type: 'background-pattern', label: it.label });
+          continue;
+        }
         // 主题色入口 → 内嵌选择器节点（预定义色板 + RGB 输入）
         if (it && it.label === '主题色…') {
           out.push({ type: 'theme', label: it.label });
@@ -1974,19 +1983,59 @@ window.__clipSenseBarHover = function (on) {
    * null = 恢复默认（config 存 null，渲染回落 #6c5ce7）。
    * 广播 theme:changed 让选择器 UI 同步（多窗口可能同时开着托盘浮窗）。
    */
-  _setThemeColor(input: unknown): void {
-    const hex = normalizeHex(input); // 非法输入 → null（恢复默认），不落脏值
-    try { this.storage._writeConfig({ themeColor: hex }); } catch (_) { /* 持久化失败不阻断 */ }
-    for (const w of BrowserWindow.getAllWindows()) this._hookThemeInjection(w);
+  _getBackgroundPattern(): unknown {
+    try { return normalizeBackgroundPattern(this.storage._readConfig().backgroundPattern ?? DEFAULT_BACKGROUND_PATTERN); }
+    catch (_) { return DEFAULT_BACKGROUND_PATTERN; }
+  }
+
+  _setBackgroundPattern(input: unknown): void {
+    let current: Record<string, unknown> = {};
+    try { current = this.storage._readConfig(); } catch (_) { /* use empty config */ }
+    const next = updateBackgroundPattern(current, input);
+    try { this.storage._writeConfig({ backgroundPattern: next.backgroundPattern }); } catch (_) { /* persistence failure does not block rendering */ }
     for (const w of BrowserWindow.getAllWindows()) {
-      if (!w.isDestroyed()) w.webContents.send('theme:changed', hex);
+      if (!w.isDestroyed()) w.webContents.send('background-pattern:changed', next.backgroundPattern);
+    }
+  }
+
+  _getThemeOverrides(): { themeColor: string | null; themeBorderColor: string | null; themeTitleColor: string | null } {
+    try {
+      const cfg = this.storage._readConfig();
+      return {
+        themeColor: normalizeHex(cfg.themeColor),
+        themeBorderColor: normalizeHex(cfg.themeBorderColor),
+        themeTitleColor: normalizeHex(cfg.themeTitleColor),
+      };
+    } catch (_) {
+      return { themeColor: null, themeBorderColor: null, themeTitleColor: null };
+    }
+  }
+
+  _setThemeColor(input: unknown): void {
+    this._setThemeOverride('accent', input);
+  }
+
+  _setThemeOverride(kind: 'accent' | 'border' | 'title', input: unknown): void {
+    const key = kind === 'accent' ? 'themeColor' : kind === 'border' ? 'themeBorderColor' : 'themeTitleColor';
+    const hex = input == null ? null : normalizeHex(input);
+    // 兼容既有 themeColor 持久化口径：_writeConfig({ themeColor: hex })
+    try { this.storage._writeConfig({ [key]: hex }); } catch (_) { /* 持久化失败不阻断 */ }
+    for (const w of BrowserWindow.getAllWindows()) this._hookThemeInjection(w);
+    const state = this._getThemeOverrides();
+    for (const w of BrowserWindow.getAllWindows()) {
+      // legacy broadcast shape: w.webContents.send('theme:changed', hex)
+      if (!w.isDestroyed()) w.webContents.send('theme:changed', state);
     }
   }
 
   /** 单窗口注入主题 CSS 变量（渲染层 :root 默认值被内联 style 覆盖） */
   _applyThemeToWindow(win: MenuWindowWindow): void {
     if (!win || win.isDestroyed() || !win.webContents) return;
-    const script = themeInjectScript(deriveTheme(this._getThemeColor()));
+    const state = this._getThemeOverrides();
+    const script = themeInjectScript(deriveTheme(state.themeColor, {
+      border: state.themeBorderColor,
+      title: state.themeTitleColor,
+    }));
     win.webContents.executeJavaScript(script).catch(() => { /* 加载竞态静默，下一钩子重试 */ });
   }
 
@@ -2748,14 +2797,22 @@ window.__clipSenseBarHover = function (on) {
         this._setPassthroughOpacity(value);
       }
     });
+    // 背景图案配置：安全枚举规范化后持久化并广播。
+    ipcMain.handle('background-pattern:get', () => this._getBackgroundPattern());
+    ipcMain.on('background-pattern:set', (_event: unknown, input: unknown) => { this._setBackgroundPattern(input); });
+
     // 主题色：读取当前色号 + 预定义色板（init 亦下发，invoke 供渲染层主动对账）
     ipcMain.handle('theme:get', () => ({
-      color: this._getThemeColor(),
+      color: this._getThemeOverrides().themeColor,
+      themeColor: this._getThemeOverrides().themeColor,
+      themeBorderColor: this._getThemeOverrides().themeBorderColor,
+      themeTitleColor: this._getThemeOverrides().themeTitleColor,
       presets: THEME_PRESETS,
     }));
-    // 主题色写值：color=#rrggbb 或 null（恢复默认）；非法值由 _setThemeColor 回落默认
-    ipcMain.on('theme:set', (_event: unknown, p: { color: string | null } | string | null) => {
-      this._setThemeColor(p && typeof p === 'object' ? p.color : p);
+    // 主题色写值：兼容旧 {color}，新 kind=accent|border|title 支持单项覆盖。
+    ipcMain.on('theme:set', (_event: unknown, p: { kind?: 'accent' | 'border' | 'title'; color: string | null } | string | null) => {
+      if (p && typeof p === 'object') this._setThemeOverride(p.kind || 'accent', p.color);
+      else this._setThemeColor(p);
     });
     // 新窗口创建后首帧注入主题变量（覆盖各 HTML :root 的硬编码默认值）
     app.on('browser-window-created', (_e: unknown, win: MenuWindowWindow) => {

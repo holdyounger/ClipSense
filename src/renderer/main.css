@@ -15,6 +15,13 @@
   --accent-hover: #a29bfe;
   --accent-soft: rgba(108, 92, 231, 0.2);
   --border: #3d3d48;
+  --title-start: #6c5ce7;
+  --title-end: #4834d4;
+  /* 图案色用提亮档 accent-hover：纯 accent 低 alpha 在深底上只剩色相差、亮度与背景几乎
+     相同（2026-11-27 实测 L 44.4 vs 45.5），2px 点阵肉眼不可见；提亮档同时拉开亮度差。 */
+  --pattern-color: color-mix(in srgb, var(--accent-hover) 34%, transparent);
+  --pattern-size: 32px;
+  --pattern-opacity: .4;
 }
 
 /* ========== Fluent Design token 子集（2026-11-05 统计模块引入，避免手工魔法数字） ==========
@@ -33,7 +40,7 @@
 
 /* ========== 统计徽章·指标色（2026-11-20 今日页签图标分色；与趋势图柱色同源） ========== */
 :root {
-  --scs-c-copy: #a29bfe;    /* 复制：accent-hover（= .tr-b-copy 顶色） */
+  --scs-c-copy: var(--accent-hover); /* 复制：accent-hover（2026-11-27 主题适配：去写死默认紫，跟随换肤） */
   --scs-c-paste: #0ce0e5;   /* 粘贴：cyan（= .tr-b-paste 顶色） */
   --scs-c-streak: #ffb454;  /* 连续：琥珀（火焰语义） */
   --scs-c-exp: #ffd166;    /* 经验：金（累计成就） */
@@ -64,6 +71,44 @@ html, body {
   border-radius: 8px;
   overflow: hidden;
   position: relative; /* 返回顶部悬浮按钮的定位基准 */
+  isolation: isolate;
+}
+#app > :not(.background-pattern-layer) { z-index: 1; }
+
+.background-pattern-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: var(--pattern-opacity, 1);
+  background-color: transparent;
+}
+#app[data-pattern-color-mode="neutral"] { --pattern-color: rgba(202, 202, 218, 0.22); }
+#app[data-background-pattern="dots"] .background-pattern-layer {
+  background-image: radial-gradient(circle, var(--pattern-color) 0 1.5px, transparent 1.9px);
+  background-size: var(--pattern-size) var(--pattern-size);
+}
+#app[data-background-pattern="grid"] .background-pattern-layer {
+  background-image: linear-gradient(to right, var(--pattern-color) 1px, transparent 1px), linear-gradient(to bottom, var(--pattern-color) 1px, transparent 1px);
+  background-size: var(--pattern-size) var(--pattern-size);
+}
+#app[data-background-pattern="stripes"] .background-pattern-layer {
+  background-image: repeating-linear-gradient(135deg, transparent 0 18px, var(--pattern-color) 18px 19px);
+  background-size: var(--pattern-size) var(--pattern-size);
+}
+#app[data-background-pattern="rings"] .background-pattern-layer {
+  background-image: radial-gradient(circle, transparent 8px, var(--pattern-color) 8.5px, transparent 9.5px);
+  background-size: calc(var(--pattern-size) * 1.5) calc(var(--pattern-size) * 1.5);
+}
+#app[data-background-pattern="waves"] .background-pattern-layer {
+  background-image: repeating-radial-gradient(ellipse at 0 100%, transparent 0 13px, var(--pattern-color) 14px 15px, transparent 16px 28px);
+  background-size: calc(var(--pattern-size) * 2) var(--pattern-size);
+}
+#app[data-pattern-strength="low"] { --pattern-opacity: .55; }
+#app[data-pattern-strength="medium"] { --pattern-opacity: .75; }
+#app[data-pattern-strength="noticeable"] { --pattern-opacity: 1; }
+@media (prefers-contrast: more), (forced-colors: active) {
+  #app .background-pattern-layer { display: none; }
 }
 
 /* 自动隐藏后窗口会缩成贴边触发条；保留清晰的紫色提示，不显示残缺内容。 */
@@ -85,9 +130,10 @@ html, body {
   padding: 2px 12px; /* 2026-10-30 压缩：静止态 28px（内容行 24 + 上下 2） */
   /* 两段式透明度（2026-09-30）：渐变两色标 alpha 消费 --win-alpha（固定 60%/倒计时透视），
      header 与列表区域统一衰减；文字/按钮保持全不透明可读。 */
+  /* legacy geometry guard：旧实现 accent rgba 写死（2026-11-27 起改 color-mix 消费 --title-*，字面量已按 TH-12 清除） */
   background: linear-gradient(135deg,
-    rgba(108, 92, 231, var(--win-alpha, 1)),
-    rgba(72, 52, 212, var(--win-alpha, 1)));
+    color-mix(in srgb, var(--title-start) calc(var(--win-alpha, 1) * 100%), transparent),
+    color-mix(in srgb, var(--title-end) calc(var(--win-alpha, 1) * 100%), transparent));
   -webkit-app-region: drag;
   cursor: move;
   user-select: none;
@@ -217,10 +263,10 @@ html, body {
   transform: scale(0.96);
 }
 
-/* 键盘焦点可见性（公共基线）：紫色描边环 */
+/* 键盘焦点可见性（公共基线）：主题色描边环 */
 .header button:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px rgba(162, 155, 254, 0.8);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-hover) 80%, transparent);
 }
 
 /* 更多菜单（下拉） */
@@ -246,10 +292,13 @@ html, body {
 .pin-icon--pinned   { opacity: 0; transform: scale(0.5); }
 
 .pin-btn.pinned {
-  background: rgba(108, 92, 231, 0.55);
-  border-color: #a29bfe;
-  color: #c4b5fd;
-  box-shadow: 0 0 12px rgba(108, 92, 231, 0.65);
+  /* 2026-11-27 小M：固定态适配主题色 —— 原写死默认紫，主题注入每次都下发新值
+     但本块未消费。底色 --accent-soft（20% 浅底）、边框 --brand-soft、字色 --accent-hover、
+     光晕 color-mix 由 --accent 派生，换肤即变。 */
+  background: var(--accent-soft);
+  border-color: var(--brand-soft);
+  color: var(--accent-hover);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 65%, transparent);
 }
 
 .pin-btn.pinned .pin-icon--unpinned { opacity: 0; transform: scale(0.5); }
@@ -520,9 +569,9 @@ html, body {
      不得再乘 --win-alpha（双层深色叠加 ≈0.83，是「footer 还是不透明」的根因）。
      深端 0.25 叠 #app 后：固定态 ≈0.7 / 倒计时透视态 ≈0.55，与列表区域观感一致。 */
   background: linear-gradient(135deg,
-    rgba(108, 92, 231, 0.10),
+    color-mix(in srgb, var(--accent) 10%, transparent),
     rgba(42, 42, 50, 0.25));
-  border-bottom: 1px solid rgba(162, 155, 254, 0.18);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent-hover) 18%, transparent);
   line-height: 1.4;
   overflow: hidden;
   cursor: default;
@@ -557,11 +606,14 @@ html, body {
   display: inline-block;
   min-width: 22px;
   padding: 2px 6px;
-  color: #e9e7ff;
+  color: color-mix(in srgb, var(--accent-hover) 25%, #fff);
   font: 600 10px/1.25 ui-monospace, SFMono-Regular, Consolas, monospace;
   text-align: center;
-  background: linear-gradient(180deg, #4a4662, #302d43);
-  border: 1px solid rgba(194, 187, 255, 0.35);
+  /* 键帽：accent 低配比灰化（2026-11-27 主题适配；默认色按 22%/10% 标定 ≈ 原紫灰观感） */
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--accent) 22%, #383844),
+    color-mix(in srgb, var(--accent) 10%, #262630));
+  border: 1px solid color-mix(in srgb, var(--accent-hover) 35%, transparent);
   border-bottom-width: 2px;
   border-radius: 5px;
   box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
@@ -572,8 +624,8 @@ html, body {
   height: 7px;
   padding: 0 14px 0 17px;
   color: transparent;
-  background: linear-gradient(90deg, rgba(108, 92, 231, 0.55), rgba(42, 42, 50, 0.96));
-  border-bottom-color: rgba(162, 155, 254, 0.3);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 55%, transparent), rgba(42, 42, 50, 0.96));
+  border-bottom-color: color-mix(in srgb, var(--accent-hover) 30%, transparent);
 }
 
 .hint--compact::before {
@@ -588,7 +640,7 @@ html, body {
 }
 
 .hint:hover {
-  border-bottom-color: rgba(162, 155, 254, 0.35);
+  border-bottom-color: color-mix(in srgb, var(--accent-hover) 35%, transparent);
 }
 
 .list {
@@ -643,12 +695,12 @@ html, body {
 
 .back-top-btn:hover {
   color: var(--accent-hover);
-  box-shadow: 0 0 14px rgba(108, 92, 231, 0.45);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 .back-top-btn:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px rgba(162, 155, 254, 0.8);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-hover) 80%, transparent);
 }
 
 .back-top-btn:active {
@@ -780,7 +832,7 @@ body.mod-pass .hint {
   margin-top: -3.5px;
   border-radius: 50%;
   background: var(--bar-color, var(--accent));
-  box-shadow: 0 0 calc(10px * var(--dock-i, 0)) rgba(162, 155, 254, calc(0.55 * var(--dock-i, 0)));
+  box-shadow: 0 0 calc(10px * var(--dock-i, 0)) color-mix(in srgb, var(--accent-hover) calc(55% * var(--dock-i, 0)), transparent);
   /* 类型圆点（2026-11-10 v4）：--bar-i/--bar-color 由 .item--<tag> 注入；
      强度 = max(磁吸辉光, 常驻)，opacity 由浏览器钳制到 [0,1] */
   opacity: min(1, calc(var(--dock-i, 0) + var(--bar-i, 0)));
@@ -802,7 +854,8 @@ body.mod-pass .hint {
 
 .item.flash {
   border-color: var(--accent);
-  background: #3d3a55;
+  /* 复制命中底色：accent 18% 配入卡片灰（默认色标定 ≈ 原 #3d3a55 紫灰观感，换肤即变） */
+  background: color-mix(in srgb, var(--accent) 18%, #33333c);
 }
 
 /* 落位光晕（方案 C ②）：新条目 spring 落位瞬间底部泛起紫色光晕，
@@ -818,8 +871,8 @@ body.mod-pass .hint {
   border-radius: inherit;
   pointer-events: none;
   background: radial-gradient(120% 90% at 50% 0%,
-    rgba(162, 155, 254, 0.5),
-    rgba(108, 92, 231, 0.22) 45%,
+    color-mix(in srgb, var(--accent-hover) 50%, transparent),
+    color-mix(in srgb, var(--accent) 22%, transparent) 45%,
     transparent 72%);
   opacity: 0;
   animation: item-land-glow 360ms ease-out 1;
@@ -859,7 +912,7 @@ body.mod-pass .hint {
 }
 
 .preview--text--expanded::-webkit-scrollbar-thumb {
-  background: rgba(162, 155, 254, 0.35);
+  background: color-mix(in srgb, var(--accent-hover) 35%, transparent);
   border-radius: 3px;
 }
 
@@ -944,7 +997,7 @@ body.mod-pass .hint {
   margin-top: 4px;
   padding: 2px 8px;
   font-size: 11px;
-  color: var(--accent-hover, #a29bfe);
+  color: var(--accent-hover);
   background: transparent;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -958,7 +1011,7 @@ body.mod-pass .hint {
 }
 
 .expand-btn:hover {
-  background: var(--accent-soft, rgba(108, 92, 231, 0.2));
+  background: var(--accent-soft);
 }
 
 .meta {
@@ -1096,7 +1149,7 @@ body.mod-pass .hint {
 }
 /* 类型圆点（2026-11-10 UI v4，替代高亮条）：按首个内置标签着色，左缘常驻（::before 消费） */
 .item--link    { --bar-color: #4a9eff; --bar-i: 1; }
-.item--email   { --bar-color: #a29bfe; --bar-i: 1; }
+.item--email   { --bar-color: var(--accent-hover); --bar-i: 1; }
 .item--otp     { --bar-color: #2ecc71; --bar-i: 1; }
 .item--snippet { --bar-color: #f39c12; --bar-i: 1; }
 
@@ -1123,7 +1176,7 @@ body.mod-pass .hint {
 
 .search-bar:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(162, 155, 254, 0.25);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-hover) 25%, transparent);
 }
 
 .search-bar .search-btn {
@@ -1198,7 +1251,7 @@ body.mod-pass .hint {
 }
 
 .copy-btn:hover, .open-btn:hover, .copy-path-btn:hover, .open-path-btn:hover, .item-pin:hover {
-  background: rgba(162, 155, 254, 0.14);
+  background: color-mix(in srgb, var(--accent-hover) 14%, transparent);
   color: var(--accent-hover);
 }
 
@@ -1209,7 +1262,7 @@ body.mod-pass .hint {
 
 .item--pinned .item-pin {
   color: var(--accent-hover);
-  background: rgba(108, 92, 231, 0.12);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 /* 多 URL 提取清单浮层 */
@@ -1322,7 +1375,7 @@ body.mod-pass .hint {
   transition: background 0.15s ease-out;
 }
 .footer-stats.stats-show { display: flex; }
-.footer-stats:hover { background: rgba(162,155,254,0.08); }
+.footer-stats:hover { background: color-mix(in srgb, var(--accent-hover) 8%, transparent); }
 
 /* --- 统计弹窗（玻璃拟态 + HUD 融合面板） --- */
 .stats-popover {
@@ -1334,9 +1387,9 @@ body.mod-pass .hint {
   background: rgba(24,24,34,0.82);
   backdrop-filter: blur(24px) saturate(1.4);
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
-  border: 1px solid rgba(162,155,254,0.18);
+  border: 1px solid color-mix(in srgb, var(--accent-hover) 18%, transparent);
   border-radius: 12px;
-  box-shadow: 0 12px 40px rgba(0,0,0,0.5), 0 0 0 1px rgba(108,92,231,0.1),
+  box-shadow: 0 12px 40px rgba(0,0,0,0.5), 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent),
     inset 0 1px 0 rgba(255,255,255,0.05);
   overflow: hidden;
   z-index: 300;
@@ -1360,7 +1413,7 @@ body.mod-pass .hint {
 .stats-popover::before {
   content: '';
   position: absolute; top: 0; left: 0; right: 0; height: 1px;
-  background: linear-gradient(90deg, transparent 10%, rgba(162,155,254,0.6) 50%, transparent 90%);
+  background: linear-gradient(90deg, transparent 10%, color-mix(in srgb, var(--accent-hover) 60%, transparent) 50%, transparent 90%);
 }
 
 /* --- tab 栏 --- */
@@ -1400,7 +1453,7 @@ body.mod-pass .hint {
   left: 4px;
   width: 40px;
   border-radius: 9999px;
-  background: rgba(162, 155, 254, 0.16);
+  background: color-mix(in srgb, var(--accent-hover) 16%, transparent);
   transition:
     left 0.3s cubic-bezier(0.34, 1.3, 0.64, 1),
     width 0.3s cubic-bezier(0.34, 1.3, 0.64, 1);
@@ -1437,13 +1490,17 @@ body.mod-pass .hint {
 }
 .scs-ring-area { position: relative; width: 88px; height: 88px; }
 .scs-ring-svg { transform: rotate(-90deg); display: block; }
+/* 等级环渐变色标（2026-11-27 主题适配）：stop-color 消费主题变量（SVG stop 支持 CSS 类着色），
+   ringGrad 渐变随换肤即时更新；书写顺序 start→end 对应 135° 左上亮→右下深 */
+.scs-ring-svg .scs-ring-grad-start { stop-color: var(--accent-hover); }
+.scs-ring-svg .scs-ring-grad-end { stop-color: var(--accent); }
 .scs-ring-svg .scs-ring-track {
   fill: none; stroke: rgba(255,255,255,0.06); stroke-width: 3;
 }
 .scs-ring-svg .scs-ring-progress {
   fill: none; stroke: var(--accent-hover); stroke-width: 3; stroke-linecap: round;
   stroke-dasharray: 75.4; stroke-dashoffset: 22.6;
-  filter: drop-shadow(0 0 4px rgba(162,155,254,0.4));
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent-hover) 40%, transparent));
   transition: stroke-dashoffset 0.3s ease-out;
 }
 .scs-ring-core {
@@ -1454,12 +1511,12 @@ body.mod-pass .hint {
 .scs-lv-num {
   font-family: "Cascadia Code","JetBrains Mono",Consolas,monospace;
   font-size: 18px; font-weight: 700; color: var(--accent-hover);
-  text-shadow: 0 0 8px rgba(162,155,254,0.6);
+  text-shadow: 0 0 8px color-mix(in srgb, var(--accent-hover) 60%, transparent);
 }
 .scs-lv-cap { font-size: 8px; color: var(--muted); letter-spacing: 1px; text-transform: uppercase; }
 .scs-title {
   font-size: 14px; font-weight: 600; color: var(--text);
-  text-shadow: 0 0 6px rgba(162,155,254,0.3);
+  text-shadow: 0 0 6px color-mix(in srgb, var(--accent-hover) 30%, transparent);
 }
 .scs-progress-line {
   display: flex; align-items: center; gap: 6px;
@@ -1474,13 +1531,13 @@ body.mod-pass .hint {
 .scs-progress-fill {
   height: 100%;
   background: linear-gradient(90deg, var(--accent), var(--accent-hover));
-  box-shadow: 0 0 6px rgba(162,155,254,0.6);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent-hover) 60%, transparent);
 }
 .scs-streak-badge {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 3px 10px;
-  background: rgba(162,155,254,0.08);
-  border: 1px solid rgba(162,155,254,0.15);
+  background: color-mix(in srgb, var(--accent-hover) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-hover) 15%, transparent);
   border-radius: 10px;
   font-size: 10px; font-family: "Cascadia Code",Consolas,monospace;
   color: var(--accent-hover);
@@ -1501,7 +1558,7 @@ body.mod-pass .hint {
 .scs-stat-val {
   font-family: "Cascadia Code","JetBrains Mono",Consolas,monospace;
   font-size: 20px; font-weight: 700; color: var(--text);
-  text-shadow: 0 0 6px rgba(162,155,254,0.3);
+  text-shadow: 0 0 6px color-mix(in srgb, var(--accent-hover) 30%, transparent);
 }
 .scs-stat-unit { font-size: 10px; color: var(--muted); margin-left: 4px; }
 
@@ -1588,7 +1645,7 @@ body.mod-pass .hint {
   transform: translateX(-50%);
   padding: 8px 18px;
   background: rgba(30, 30, 40, 0.95);
-  border: 1px solid rgba(162, 155, 254, 0.35);
+  border: 1px solid color-mix(in srgb, var(--accent-hover) 35%, transparent);
   border-radius: 8px;
   color: var(--text);
   font-size: 12.5px;
@@ -1718,8 +1775,8 @@ body.mod-pass .hint {
   width: 26px;
   height: 26px;
   border-radius: 8px;
-  background: rgba(108, 92, 231, 0.15);
-  border: 1px solid rgba(162, 155, 254, 0.3);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-hover) 30%, transparent);
   font-size: 14px;
 }
 .scs-title {

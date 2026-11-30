@@ -9,6 +9,7 @@
 </head>
 <body>
   <div id="app">
+    <div class="background-pattern-layer" aria-hidden="true"></div>
     <header class="header" id="header">
       <!-- 方案 A（2026-09-28）：内容行包进 .header-row（原 flex 布局整体下移一层）。
            2026-09-30 小M：辅助行 .header-meta 移入行中部常驻显示（搜索展开时隐藏），
@@ -29,7 +30,8 @@
             <circle cx="12" cy="12" r="2" fill="currentColor" opacity="0.4"/>
           </svg>
           <svg class="pin-icon pin-icon--pinned" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-            <circle cx="12" cy="12" r="9" fill="#a29bfe" opacity="0.9"/>
+            <!-- 2026-11-27：fill 改 currentColor 消费 .pin-btn.pinned color（--accent-hover），换肤即变 -->
+            <circle cx="12" cy="12" r="9" fill="currentColor" opacity="0.9"/>
             <circle cx="12" cy="12" r="4" fill="#fff"/>
           </svg>
           <!-- 倒计时环形进度（UI 方案 B 2026-09-10）：.cd-running 时与 icon 150ms 交叉淡入。
@@ -114,9 +116,11 @@
               <div class="scs-ring-area">
                 <svg width="72" height="72" viewBox="0 0 28 28" class="scs-ring-svg">
                   <defs>
+                    <!-- 主题适配（2026-11-27）：stop-color 由 .scs-ring-grad-start/.scs-ring-grad-end
+                         消费 --accent-hover/--accent（main.css），换肤即时跟随 -->
                     <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0" stop-color="#a29bfe"/>
-                      <stop offset="1" stop-color="#6c5ce7"/>
+                      <stop offset="0" class="scs-ring-grad-start"/>
+                      <stop offset="1" class="scs-ring-grad-end"/>
                     </linearGradient>
                   </defs>
                   <circle class="scs-ring-track" cx="14" cy="14" r="12"/>

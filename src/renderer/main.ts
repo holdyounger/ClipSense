@@ -92,6 +92,9 @@ interface Window {
     setAltPassTipShown: () => Promise<void>;
     requestEntryPulse: (id: string) => void;
     diagHit: (data: Record<string, unknown>) => void;
+    getBackgroundPattern?: () => Promise<unknown>;
+    setBackgroundPattern?: (pattern: unknown) => void;
+    onBackgroundPatternChanged?: (cb: (pattern: unknown) => void) => void;
     onHistoryUpdated: (cb: (history: MainHistoryItem[]) => void) => void;
     onCountdownUpdate: (cb: (data: RendererCountdownState) => void) => void;
     onHeaderHover: (cb: (expanded: boolean) => void) => void;
@@ -111,6 +114,25 @@ interface Window {
   /** 主进程滑出前调用的滑出 snap（约束 4「面板即将收起」规则） */
   __clipSenseHeaderSnap?: () => void;
 }
+const appRoot = document.getElementById('app')!;
+const applyPattern = (value: unknown): void => {
+  const v = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  const allowed = (x: unknown, values: string[], fallback: string): string => typeof x === 'string' && values.includes(x) ? x : fallback;
+  const patternId = allowed(v.patternId, ['none', 'dots', 'grid', 'stripes', 'rings', 'waves'], 'none');
+  const density = allowed(v.density, ['sparse', 'normal', 'dense'], 'sparse');
+  const strength = allowed(v.strength, ['low', 'medium', 'noticeable'], 'low');
+  const colorMode = allowed(v.colorMode, ['follow-accent', 'neutral'], 'follow-accent');
+  appRoot.dataset.backgroundPattern = patternId;
+  appRoot.dataset.patternDensity = density;
+  appRoot.dataset.patternStrength = strength;
+  appRoot.dataset.patternColorMode = colorMode;
+  const size = density === 'dense' ? 24 : density === 'normal' ? 36 : 52;
+  appRoot.style.setProperty('--pattern-size', `${size}px`);
+};
+if (typeof window.addEventListener === 'function') window.addEventListener('background-pattern:apply', (event) => applyPattern((event as CustomEvent).detail));
+if (window.clipboardAPI.getBackgroundPattern) void window.clipboardAPI.getBackgroundPattern().then(applyPattern).catch(() => {});
+window.clipboardAPI.onBackgroundPatternChanged?.(applyPattern);
+
 const listEl = document.getElementById('list')!;
 const pinBtn = document.getElementById('pinBtn')!;
 const searchInput = document.getElementById('searchInput') as HTMLInputElement;

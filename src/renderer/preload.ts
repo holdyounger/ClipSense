@@ -91,6 +91,11 @@ function subscribe<T>(
 const clipboardAPI = {
   /** 运行平台（渲染层用于 ⌘/Ctrl 文案与快捷键判定；sandbox preload 提供 process.platform） */
   platform: process.platform,
+  // ========== 内置背景图案 ==========
+  getBackgroundPattern: (): Promise<unknown> => ipcRenderer.invoke('background-pattern:get'),
+  setBackgroundPattern: (pattern: unknown): void => ipcRenderer.send('background-pattern:set', pattern),
+  onBackgroundPatternChanged: (callback: (pattern: unknown) => void): void => subscribe<unknown>('background-pattern:changed', callback),
+
   // ========== 历史 ==========
   getHistory: (): Promise<PreloadHistoryItem[]> =>
     ipcRenderer.invoke('get-history') as Promise<PreloadHistoryItem[]>,
