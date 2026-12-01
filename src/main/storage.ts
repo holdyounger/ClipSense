@@ -49,6 +49,17 @@ interface StorageItem {
   /** 置顶标记（2026-11-11 FR3）：随加密持久化链路落盘，重启保留 */
   pinned?: boolean;
   pinnedAt?: number;
+  /** 待办数据（2026-12-01 剪贴板转 Todo）：复用条目字段，随加密主 JSON 落盘，零新存储设施 */
+  todo?: {
+    title: string;
+    dueText: string;
+    dueLabel: string;
+    priority: 'low' | 'medium' | 'high';
+    tags: string[];
+    completed: boolean;
+    createdAt: number;
+    sourceLine?: number;
+  };
   /** 展开状态持久化到 item 对象：列表重渲染传入同一引用，状态不丢 */
   _expanded?: boolean;
 }

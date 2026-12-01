@@ -12,6 +12,8 @@ Thumbs.db
 .ctx-lockstep/
 temp/
 .learnings/
+# WorkBuddy 本地工作记忆（归档规范等约定仅本地留档，不随仓库同步）
+.workbuddy/
 
 # Docs 策略（2026-09-20 小M）：默认本地（调研/测试报告/设计稿），白名单文件同步。
 # 语法注意：必须用 Docs/*（内容级）而非 Docs/（目录级）——后者使内部否定规则全部失效。
@@ -21,6 +23,14 @@ Docs/*
 !Docs/PRD-*.md
 # ── 网易云桌宠逆向调研（本地专用，不同步） ──
 Docs/桌宠资产调研-网易云20261014/
+
+# ── 需求归档（2026-12-01）：每个需求独立目录，含「需求文档」+「原始demo」，默认本地不同步 ──
+archive/*
+!archive/README.md
+!archive/*/
+archive/*/*/*
+# 例外：托盘菜单 D 形态原型被红灯单测 GEO-11 作为契约 fixture 读取，必须随仓库同步
+!archive/*/原始demo/tray-menu-ux-demos.html
 
 # ── 桌宠资产收口（2026-10-20）：版权/体积甄别后不入库，保留本地 ──
 # Live2D 官方示例模型与运行时（Live2D Inc. 版权，重分发受限）

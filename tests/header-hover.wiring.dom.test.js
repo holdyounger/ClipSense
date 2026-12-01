@@ -95,7 +95,7 @@ function makeElement(tagName, docRef) {
   el.addEventListener = (type, fn) => { (el.listeners[type] = el.listeners[type] || []).push(fn); };
   el.removeEventListener = () => {};
   el.dispatch = (type, evt) => {
-    const base = { target: el, currentTarget: el, stopPropagation() {}, preventDefault() {} };
+    const base = { target: el, currentTarget: el, defaultPrevented: false, stopPropagation() {}, preventDefault() { this.defaultPrevented = true; } };
     for (const fn of (el.listeners[type] || [])) fn(Object.assign(base, evt || {}));
   };
   el.appendChild = (child) => { child.parentNode = el; el.children.push(child); return child; };
@@ -148,7 +148,7 @@ function makeDocument() {
     removeEventListener() {},
     querySelectorAll: () => [],
     dispatch(type, evt) {
-      const base = { target: doc.body, stopPropagation() {}, preventDefault() {} };
+      const base = { target: doc.body, defaultPrevented: false, stopPropagation() {}, preventDefault() { this.defaultPrevented = true; } };
       for (const fn of (doc.listeners[type] || [])) fn(Object.assign(base, evt || {}));
     },
   };
@@ -232,6 +232,8 @@ function loadWiring({ history = [], reduced = false, welcome } = {}) {
   // 桩保真（§6）：index.html 里 overlay 带 hidden 属性出生，JS 只切属性开合——
   // 桩元素默认 hidden:false 与真实标记不符，L 类「不弹窗」断言会误判
   document.getElementById('welcomeOverlay').hidden = true;
+  // 2026-12-01 B 方案：筛选浮层带 hidden 属性出生（桩默认 false，需对齐真实标记）
+  document.getElementById('filterPopover').hidden = true;
   // animate 侦桩：记录 WAAPI 调用（真实 listEl 无内建 animate，等价旧环境降级路径的反向）
   const anims = [];
   const listEl = document.getElementById('list');
@@ -303,25 +305,31 @@ describe('A. IPC 驱动接线：header:hover → .header--hover（补测：既�
     assert.strictEqual(h.listEl.style.transform, '');
   });
 
-  test('A3 常驻搜索（2026-10-30 v3.1）：图标 = 聚焦入口，不锁 header 高度；Esc 仅清词', async () => {
+  test('A3 折叠搜索（2026-12-01 B 方案）：图标 = 聚焦入口，不锁 header 高度；Esc 先收起且保留词', async () => {
+    // 需求变更：2026-10-30 v3.1「常驻搜索 Esc 清词」被 12-01 B 方案「折叠搜索 + Esc 收起不清词」覆盖。
+    //  rationale：收起后过滤结果仍在，若顺手清词会造成「列表被过滤但看不到词」的隐形过滤。
     const h = loadWiring();
     await h.settle();
     const btn = h.document.getElementById('searchBtn');
     btn.dispatch('click', { target: btn });
     await flushAsync();
-    assert.ok(h.headerEl.classList.contains('search-open') === false, '常驻搜索无展开态 class');
+    assert.ok(h.headerEl.classList.contains('search-open') === false, '不锁 header 高度（无 search-open class）');
     assert.strictEqual(h.document.activeElement, h.document.getElementById('searchInput'), '输入框已聚焦');
     h.handlers.headerHover(false); // 主进程判定：光标已离开 header 带
     drainQueue(h.rafQueue);
-    // Esc 清词：词清但焦点保持（常驻搜索不收起）
+    // Esc 第一次：收起命令带搜索，但保留词与过滤结果
     const input = h.document.getElementById('searchInput');
+    const cmdRow = h.document.getElementById('cmdRow');
     input.value = 'alpha';
     input.dispatch('input'); // 同步 searchQuery（真实链路）
     input.dispatch('keydown', { key: 'Escape' });
     await flushAsync();
-    assert.strictEqual(input.value, '', 'Esc 清词');
-    assert.strictEqual(h.document.activeElement, input, '焦点保持');
-    // 常驻搜索（2026-10-30 v3.1）：无收起动画语义——Esc 只清词，焦点保持
+    assert.strictEqual(cmdRow.classList.contains('search-expanded'), false, 'Esc 收起搜索');
+    assert.strictEqual(input.value, 'alpha', '收起不清词（B 方案语义）');
+    // 第二次 Esc（已收起）才清词
+    input.dispatch('keydown', { key: 'Escape' });
+    await flushAsync();
+    assert.strictEqual(input.value, '', '已收起时 Esc 清词');
   });
 
   test('A4 强制展开·搜索（约束 4 剩余面；菜单已取消迁托盘 2026-09-30）', async () => {
@@ -1021,5 +1029,80 @@ describe('L. Alt 穿透提示：欢迎页双路径展示与一次性标记', () 
       'overlay 自身 z-index:200 生效');
     assert.match(css, /\.welcome-overlay\[hidden\]\s*\{[\s\S]*?display:\s*none/,
       'hidden 锚定规则仍在（排除后 display 不受新选择器影响）');
+  });
+});
+
+// ==================== M. 头部紧凑 B 方案交互（2026-12-01） ====================
+describe('M. 折叠搜索 / 筛选浮层 DOM 行为', () => {
+  test('M1 点 ⌕ 展开搜索（class 驱动）+ 聚焦；点 ✕ 收起但保留词', async () => {
+    const h = loadWiring();
+    await h.settle();
+    const cmdRow = h.document.getElementById('cmdRow');
+    const toggle = h.document.getElementById('searchToggle');
+    const collapse = h.document.getElementById('searchCollapse');
+    const input = h.document.getElementById('searchInput');
+
+    assert.equal(cmdRow.classList.contains('search-expanded'), false, '初始折叠');
+    toggle.dispatch('click', { target: toggle });
+    await flushAsync();
+    assert.equal(cmdRow.classList.contains('search-expanded'), true, '点 ⌕ 展开');
+    // aria-expanded 同步由 header-compact.contract.test.js 静态断言覆盖（本桩 setAttribute 仅存 title）
+
+    input.value = 'alpha';
+    input.dispatch('input');
+    collapse.dispatch('click', { target: collapse });
+    await flushAsync();
+    assert.equal(cmdRow.classList.contains('search-expanded'), false, '点 ✕ 收起');
+    assert.equal(input.value, 'alpha', '收起保留词');
+    assert.equal(toggle.classList.contains('has-query'), true, '⌕ 小圆点常驻');
+  });
+
+  test('M2 筛选触发器 toggle 浮层；浮层内 chips 已渲染', async () => {
+    const h = loadWiring({
+      history: [
+        { id: 'a', type: 'text', text: 'hello world', tags: ['link'], timestamp: Date.now() },
+        { id: 'b', type: 'text', text: 'another', tags: ['meeting'], timestamp: Date.now() },
+      ],
+    });
+    await h.settle();
+    const trigger = h.document.getElementById('filterTrigger');
+    const popover = h.document.getElementById('filterPopover');
+
+    assert.equal(popover.hidden, true, '初始浮层关闭');
+    trigger.dispatch('click', { target: trigger });
+    assert.equal(popover.hidden, false, '点击展开浮层');
+    trigger.dispatch('click', { target: trigger });
+    assert.equal(popover.hidden, true, '再点收起浮层');
+
+    // 浮层内的 #tagFilter 已由 renderTagFilter 填充 chips（徽标同步由静态契约测试覆盖：
+    // 本 DOM 桩 closest() 恒 null，无法走委托点击链）
+    const tagFilter = h.document.getElementById('tagFilter');
+    const chips = tagFilter.children.filter(c => c.dataset && c.dataset.tag);
+    assert.ok(chips.length > 0, '浮层内有标签 chip');
+  });
+
+  test('M3 切视图收起搜索 + 关浮层（transient UI 不跨视图）', async () => {
+    const h = loadWiring();
+    await h.settle();
+    const cmdRow = h.document.getElementById('cmdRow');
+    const toggle = h.document.getElementById('searchToggle');
+    const trigger = h.document.getElementById('filterTrigger');
+    const popover = h.document.getElementById('filterPopover');
+    const viewSwitch = h.document.getElementById('viewSwitch');
+    const viewSwitchLabel = h.document.getElementById('viewSwitchLabel');
+
+    toggle.dispatch('click', { target: toggle });
+    trigger.dispatch('click', { target: trigger });
+    await flushAsync();
+    assert.equal(cmdRow.classList.contains('search-expanded'), true, '切视图前搜索展开');
+    assert.equal(popover.hidden, false, '切视图前浮层开');
+
+    // 2026-12-01 胶囊切换：点胶囊主体切到下一个视图（剪贴板 → 待办）
+    viewSwitch.dispatch('click', { target: viewSwitch });
+    await flushAsync();
+    assert.equal(cmdRow.classList.contains('search-expanded'), false, '切视图收起搜索');
+    assert.equal(popover.hidden, true, '切视图关浮层');
+    assert.equal(viewSwitchLabel.textContent, '待办', '胶囊文字切到待办');
+    assert.equal(viewSwitch.classList.contains('tapped'), true, '胶囊弹跳动画类可观测');
   });
 });

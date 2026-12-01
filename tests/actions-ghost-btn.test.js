@@ -61,3 +61,43 @@ describe('actions 区按钮统一 ghost 样式', () => {
     );
   });
 });
+
+describe('lightbox 工具条单行布局（2026-12-01 复制按钮竖排修复）', () => {
+  test('绝对定位工具条按内容取宽并留边封顶，不再只用半屏 shrink-to-fit', () => {
+    const toolbar = group('.lightbox-toolbar {');
+    assert.match(toolbar, /left:\s*50%/);
+    assert.match(toolbar, /transform:\s*translateX\(-50%\)/);
+    assert.match(toolbar, /width:\s*max-content/, '按内容取宽');
+    assert.match(toolbar, /max-width:\s*calc\(100%\s*-\s*24px\)/, '窗口两侧留边封顶');
+    assert.match(toolbar, /box-sizing:\s*border-box/, 'max-width 含 padding/border');
+  });
+
+  test('工具条按钮不换行、不压缩；徽标承担省略', () => {
+    const btn = group('.lightbox-btn {');
+    assert.match(btn, /white-space:\s*nowrap/, '📋 复制 / ✅ 已复制 必须单行');
+    assert.match(btn, /flex:\s*0 0 auto/, '按钮不参与 flex 压缩');
+    const badge = group('.lightbox-badge {');
+    assert.match(badge, /min-width:\s*0/);
+    assert.match(badge, /overflow:\s*hidden/);
+    assert.match(badge, /text-overflow:\s*ellipsis/);
+  });
+});
+
+describe('lightbox 非图片区域点击关闭（2026-12-01）', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src/renderer/lightbox.ts'), 'utf8');
+
+  test('stage 空白点击接入关闭出口，图片 / 工具条点击不误关', () => {
+    assert.match(src, /target === overlay\s*\n\s*\|\| \(target === imgWrap && !pointerStartedOnImg && !dragMoved\)/,
+      'overlay 或 stage 空白点击才关闭；img / toolbar 不关闭');
+    assert.match(src, /pointerStartedOnImg = pe\.target === img/,
+      'pointer capture 会重定向 click target，须记录按下目标');
+    assert.match(src, /const target = e\.target as Node \| null/, '须显式取 click target');
+  });
+
+  test('拖拽位移阈值防误关，且 click 后复位标记', () => {
+    assert.match(src, /DRAG_CLICK_THRESHOLD\s*=\s*3/, '拖拽阈值 3px');
+    assert.match(src, /dragMoved = false; \/\/ 新一次按压重新判定/, 'pointerdown 重置标记');
+    assert.match(src, /dragMoved = true/, '超阈值置位');
+    assert.match(src, /pointerStartedOnImg = false;\s*\n\s*dragMoved = false;/, 'click 后复位，不影响下一次点击');
+  });
+});

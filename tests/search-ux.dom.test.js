@@ -378,7 +378,7 @@ describe('收起即清词（验收 2；拍板 #2 统一规则）', () => {
     assert.equal(api.getState().searchQuery, 'alpha');
   });
 
-  test('路径三：Esc（有词）→ 清词收起 + preventDefault（详见 Esc 组）', async () => {
+  test('路径三（2026-12-01 B 方案）：Esc（有词）→ 收起但保词 + preventDefault，再按一次才清词', async () => {
     const { api, document, window } = loadHarness({ history: TWO_ITEMS });
     await flushAsync();
     await openViaIcon({ document, window });
@@ -388,9 +388,15 @@ describe('收起即清词（验收 2；拍板 #2 统一规则）', () => {
     input.dispatch('keydown', { key: 'Escape', preventDefault: fn });
     await flushAsync();
 
-    assert.equal(api.getSearchOpen(), false);
-    assert.equal(api.getState().searchQuery, '');
+    assert.equal(api.getSearchOpen(), false, 'Esc 收起搜索');
+    assert.equal(api.getState().searchQuery, 'alpha', 'B 方案：收起不清词（避免隐形过滤）');
     assert.equal(spy.called, true, 'preventDefault 已调用');
+    assert.equal(findItems(document.getElementById('list')).length, 1, '过滤态保持');
+
+    // 已收起后再按一次 Esc → 清词
+    input.dispatch('keydown', { key: 'Escape', preventDefault: fn });
+    await flushAsync();
+    assert.equal(api.getState().searchQuery, '', '第二次 Esc 清词');
     assert.equal(findItems(document.getElementById('list')).length, 2);
   });
 
@@ -461,7 +467,7 @@ describe('Esc 三态 + IME（验收 3）', () => {
     document.dispatch('keydown', { key: 'Escape' });
     await flushAsync();
 
-    assert.equal(api.getState().searchQuery, '', '未持焦 Esc 兜底清词（document 级）');
+    assert.equal(api.getState().searchQuery, 'alpha', '未持焦 Esc 兜底收起，但保词（B 方案）');
   });
 });
 
@@ -622,7 +628,12 @@ describe('Esc 与标签筛选独立（拍板 #1）', () => {
     await flushAsync();
 
     assert.equal(api.getSearchOpen(), false, '搜索已收起');
-    assert.equal(api.getState().activeTagFilter, 'link', '标签筛选态不被 Esc 清除');
+    assert.equal(api.getState().activeTagFilter, 'link', '标签筛选态不被 Esc 清除（第一次 Esc）');
+    assert.equal(api.getState().searchQuery, 'alpha', 'B 方案：第一次 Esc 保词');
+    // 第二次 Esc 才清词 → 列表回到纯标签交集
+    input.dispatch('keydown', { key: 'Escape' });
+    await flushAsync();
+    assert.equal(api.getState().searchQuery, '', '第二次 Esc 清词');
     assert.deepEqual(
       api.filterHistory(api.getState().fullHistory).map(i => i.id),
       ['a'],
@@ -862,8 +873,9 @@ describe('实机 BUG 修复回归二：Escape 按键检查 + 输入框 no-drag�
     input.dispatch('keydown', { key: 'Escape', preventDefault: () => {} });
     await flushAsync();
 
-    
-    assert.equal(api.getState().searchQuery, '', '清词正常');
+    // B 方案：第一次 Esc 收起搜索但保词（按键检查仍生效，非 Esc 键不误伤）
+    assert.equal(api.getSearchOpen(), false, 'Esc 正常收起（按键检查不误伤）');
+    assert.equal(api.getState().searchQuery, 'alpha', 'B 方案：收起保词');
   });
 
   test('CSS 结构：.header-search 容器带 no-drag（展开态输入框可点击）', () => {

@@ -46,6 +46,17 @@ interface ClipboardItem {
   _expanded?: boolean;
   /** 文件预览卡展开态（2026-11-30，会话内存同 _expanded 模式） */
   _previewOpen?: boolean;
+  /** 待办数据（2026-12-01 剪贴板转 Todo）：有此字段即为待办条目 */
+  todo?: {
+    title: string;
+    dueText: string;
+    dueLabel: string;
+    priority: 'low' | 'medium' | 'high';
+    tags: string[];
+    completed: boolean;
+    createdAt: number;
+    sourceLine?: number;
+  };
 }
 
 /** 渲染上下文（main.js 组装传入） */
@@ -55,6 +66,8 @@ interface RenderContext {
   enabledTags?: Set<string> | null;
   /** 当前搜索词（2026-11-02 T4 空态区分：非空且有过滤结果为空 = 无匹配空态） */
   searchQuery?: string;
+  /** 已忽略自动提示的条目 id 集合（2026-12-01 D1-B，逐条生效） */
+  ignoredTodoIds?: Set<string>;
 }
 
 /** 交互回调（事件委托入口由 main.js 或 container 委托注册） */
@@ -66,6 +79,12 @@ interface RenderHandlers {
   onTogglePin?: (item: ClipboardItem) => Promise<void> | void;
   /** 无匹配空态的「清除搜索」快捷操作（2026-11-02 R3） */
   onClearSearch?: () => void;
+  /** 自动识别询问条「添加」→ 打开确认卡片（2026-12-01） */
+  onAutoTodo?: (item: ClipboardItem) => void;
+  /** 忽略某条自动提示（2026-12-01，逐条生效） */
+  onIgnoreTodo?: (item: ClipboardItem) => void;
+  /** 待办勾选框 toggle（2026-12-01） */
+  onToggleTodo?: (item: ClipboardItem) => void;
 }
 
 /** builder 返回（preview 元素 + meta 文案 + 额外元素如展开按钮） */
@@ -239,7 +258,9 @@ function buildTagChips(item: ClipboardItem, ctx: RenderContext): HTMLElement | n
   wrap.className = 'tag-chips';
   for (const id of shown) {
     const chip = document.createElement('span');
-    chip.className = 'tag-chip' + (id === 'sensitive' ? ' tag-chip--sensitive' : '');
+    // 2026-12-01 item 视觉对齐 demo：每类标签单独 class，CSS 按语义上色
+    // （sensitive 仍保留 tag-chip--sensitive 供既有测试/主题规则识别）
+    chip.className = 'tag-chip tag-chip--' + id;
     const rule = tagRulesCache.find(r => r.id === id);
     chip.textContent = rule ? rule.name : ctx.t(tagI18nKey(id));
     wrap.appendChild(chip);
@@ -547,6 +568,26 @@ function renderHistory(
         if (itemEl && itemEl._itemData && handlers.onTogglePin) handlers.onTogglePin(itemEl._itemData);
         return;
       }
+      // 剪贴板转 Todo（2026-12-01）三个委托入口：添加 / 忽略 / 勾选；均 stopPropagation 语义
+      //（委托在 container 上，事件已冒泡至此，直接派发即可，不触发 dblclick 粘贴）
+      const todoAddHit = target ? target.closest('[data-todo-add]') : null;
+      if (todoAddHit) {
+        const itemEl = todoAddHit.closest('.item') as (HTMLElement & { _itemData?: ClipboardItem }) | null;
+        if (itemEl && itemEl._itemData && handlers.onAutoTodo) handlers.onAutoTodo(itemEl._itemData);
+        return;
+      }
+      const todoIgnoreHit = target ? target.closest('[data-todo-ignore]') : null;
+      if (todoIgnoreHit) {
+        const itemEl = todoIgnoreHit.closest('.item') as (HTMLElement & { _itemData?: ClipboardItem }) | null;
+        if (itemEl && itemEl._itemData && handlers.onIgnoreTodo) handlers.onIgnoreTodo(itemEl._itemData);
+        return;
+      }
+      const todoCheckHit = target ? target.closest('[data-todo-check]') : null;
+      if (todoCheckHit) {
+        const itemEl = todoCheckHit.closest('.item') as (HTMLElement & { _itemData?: ClipboardItem }) | null;
+        if (itemEl && itemEl._itemData && handlers.onToggleTodo) handlers.onToggleTodo(itemEl._itemData);
+        return;
+      }
       if (!target || !target.closest('[data-load-more]')) return;
       pageRendered = Math.min(pageRendered + PAGE_SIZE, (pageHistoryRef || []).length);
       if (pageListRef && pageHistoryRef && pageCtxRef && pageHandlersRef) {
@@ -557,6 +598,8 @@ function renderHistory(
       const target = e.target as HTMLElement | null;
       if (target && target.closest('.actions')) return;
       if (target && target.closest('.expand-btn')) return;
+      // 剪贴板转 Todo（2026-12-01）：todo 控件的双击不得落到「双击粘贴」主手势
+      if (target && target.closest('[data-todo-add], [data-todo-ignore], [data-todo-check], .auto-todo-hint, .manual-todo-btn, .todo-sensitive-confirm')) return;
       // 图片缩略图 250ms lightbox 定时器取消（2026-11-30）：双击=粘贴，
       // 单击放大不触发（与 file-link 同款防双击冲突模式）
       const imgLink = target ? target.closest<HTMLElement & { _lightboxTimer?: number | null }>('.image-lightbox-link') : null;
@@ -646,6 +689,71 @@ function renderHistory(
     }
     // 悬停查看完整入库时间（列表内只显日期+时分秒，跨天条目日期已可见）
     meta.title = new Date(item.timestamp).toLocaleString(undefined, { hour12: false });
+
+    // ===== 剪贴板转 Todo（2026-12-01）=====
+    let autoTodoHint: HTMLElement | null = null; // 询问条延后到 meta 之后插入
+    // 1) 待办条目：meta 行首插勾选框 + 状态徽标（勾选走 data-todo-check 委托）
+    if (item.todo) {
+      const check = document.createElement('button');
+      check.className = 'todo-check' + (item.todo.completed ? ' done' : '');
+      check.setAttribute('data-todo-check', '');
+      check.type = 'button';
+      check.textContent = item.todo.completed ? '☑' : '☐';
+      check.title = item.todo.completed ? '标记为未完成' : '标记为已完成';
+      check.setAttribute('aria-label', check.title);
+      meta.insertBefore(check, meta.firstChild);
+      const stateChip = document.createElement('span');
+      stateChip.className = 'todo-state-chip' + (item.todo.completed ? ' done' : '');
+      // 显式拼完整，避免 completed 时吞掉日期
+      stateChip.textContent = item.todo.completed
+        ? '已完成' + (item.todo.dueLabel ? ' · ' + item.todo.dueLabel : '')
+        : '待办' + (item.todo.dueLabel ? ' · ' + item.todo.dueLabel : '');
+      meta.insertBefore(stateChip, check.nextSibling);
+      div.classList.add('item--todo');
+      if (item.todo.completed) div.classList.add('item--todo-done');
+    } else {
+      // 2) 自动识别候选：meta 行尾插「✦ 转待办」徽标 + 条目内询问条
+      const todoApi = (window as unknown as {
+        __clipSenseTodoUtils?: {
+          isAutoCandidate?: (item: { tags?: string[]; todo?: unknown; type?: string }) => boolean;
+        };
+      }).__clipSenseTodoUtils;
+      const ignored = ctx.ignoredTodoIds && ctx.ignoredTodoIds.has(item.id);
+      const candidate = typeof todoApi?.isAutoCandidate === 'function' && todoApi.isAutoCandidate(item);
+      if (candidate) {
+        const badge = document.createElement('button');
+        badge.className = 'auto-todo-badge' + (ignored ? ' ignored' : '');
+        badge.setAttribute('data-todo-add', '');
+        badge.type = 'button';
+        badge.textContent = ignored ? '转 Todo' : '✦ 转待办';
+        badge.title = ignored ? '已忽略自动提示，仍可手动转换' : '检测到待办线索，点击转换为待办';
+        badge.setAttribute('aria-label', badge.title);
+        meta.appendChild(badge);
+
+        if (!ignored) {
+          const hint = document.createElement('div');
+          hint.className = 'auto-todo-hint';
+          const label = document.createElement('span');
+          label.textContent = '检测到时间信息，可能想添加任务…';
+          const addBtn = document.createElement('button');
+          addBtn.className = 'auto-hint-add';
+          addBtn.setAttribute('data-todo-add', '');
+          addBtn.type = 'button';
+          addBtn.textContent = '添加';
+          const ignoreBtn = document.createElement('button');
+          ignoreBtn.className = 'auto-hint-ignore';
+          ignoreBtn.setAttribute('data-todo-ignore', '');
+          ignoreBtn.type = 'button';
+          ignoreBtn.textContent = '✕';
+          ignoreBtn.title = '忽略此条自动提示';
+          ignoreBtn.setAttribute('aria-label', ignoreBtn.title);
+          hint.appendChild(label);
+          hint.appendChild(addBtn);
+          hint.appendChild(ignoreBtn);
+          autoTodoHint = hint;
+        }
+      }
+    }
 
     // 操作按钮
     const copyBtn = document.createElement('button');
@@ -762,6 +870,54 @@ function renderHistory(
       actions.appendChild(openPathBtn);
     }
 
+    // 手动转 Todo 按钮（2026-12-01 用户拍板：自动识别 + 手动按钮双入口并存）
+    // 所有非 todo 条目常驻 actions 区；敏感条目点击后走行内二次确认，不自动识别。
+    // 非敏感走 data-todo-add 容器委托（与自动入口同一 handler），不逐条绑。
+    if (!item.todo) {
+      const manualTodoBtn = document.createElement('button');
+      manualTodoBtn.className = 'manual-todo-btn';
+      manualTodoBtn.type = 'button';
+      manualTodoBtn.textContent = '\uE73E'; // MDL2 CheckMark
+      manualTodoBtn.setAttribute('aria-label', '转换为待办');
+      const todoApi2 = (window as unknown as {
+        __clipSenseTodoUtils?: { isSensitiveTags?: (tags: string[]) => boolean };
+      }).__clipSenseTodoUtils;
+      const sensitive = typeof todoApi2?.isSensitiveTags === 'function'
+        && todoApi2.isSensitiveTags(item.tags || []);
+      manualTodoBtn.title = sensitive ? '含敏感信息，转换为待办（需二次确认）' : '转换为待办';
+      if (sensitive) {
+        manualTodoBtn.addEventListener('click', (e: Event) => {
+          e.stopPropagation();
+          const existing = div.querySelector('.todo-sensitive-confirm') as HTMLElement | null;
+          if (existing) { existing.remove(); return; }
+          const cf = document.createElement('div');
+          cf.className = 'todo-sensitive-confirm';
+          cf.appendChild(document.createTextNode('含敏感信息 · 仅本地解析，确认转换？'));
+          const ok = document.createElement('button');
+          ok.type = 'button';
+          ok.textContent = '确认';
+          ok.addEventListener('click', (ev: Event) => {
+            ev.stopPropagation();
+            cf.remove();
+            if (handlers.onAutoTodo) handlers.onAutoTodo(item);
+          });
+          const cancel = document.createElement('button');
+          cancel.type = 'button';
+          cancel.textContent = '取消';
+          cancel.addEventListener('click', (ev: Event) => {
+            ev.stopPropagation();
+            cf.remove();
+          });
+          cf.appendChild(ok);
+          cf.appendChild(cancel);
+          div.insertBefore(cf, actions);
+        });
+      } else {
+        manualTodoBtn.setAttribute('data-todo-add', '');
+      }
+      actions.appendChild(manualTodoBtn);
+    }
+
     // 置顶按钮（2026-11-11 FR1）：hover 随操作区浮现；置顶态经 .item--pinned 常显。
     // 点击走 listEl 容器委托（data-pin-btn），不逐条绑（plan D1 硬约定）
     const pinBtn = document.createElement('button');
@@ -781,6 +937,7 @@ function renderHistory(
       }
     }
     div.appendChild(meta);
+    if (autoTodoHint) div.appendChild(autoTodoHint);
     div.appendChild(actions);
 
     // 文件预览卡锚点（2026-11-30）：预览卡挂载位（展开时插在 actions 之后）；

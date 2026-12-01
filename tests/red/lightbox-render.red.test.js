@@ -80,6 +80,13 @@ function makeElement(tag, docRef) {
     el.children.push(child);
     return child;
   };
+  el.removeChild = (child) => {
+    const i = el.children.indexOf(child);
+    if (i >= 0) el.children.splice(i, 1);
+    child.parentNode = null;
+    child.isConnected = false;
+    return child;
+  };
   el.querySelector = (sel) => {
     if (typeof sel !== 'string' || !sel.startsWith('.')) return null;
     const cls = sel.slice(1);
@@ -242,6 +249,53 @@ describe('lightbox 渲染层（vm 真跑 dist/renderer/lightbox.js）', () => {
     const overlay = h.document.getElementById('lightboxOverlay');
     const img = overlay ? overlay.querySelector('.lightbox-img') : null;
     if (img) assert.equal(img.src, '', '关闭时 img.src 置空释放引用');
+  });
+
+  test('H5 点击非图片区域关闭；图片 / 工具条点击不关闭', async () => {
+    const h = loadLightboxHarness();
+    h.sandbox.openLightbox({ id: 'img-5', type: 'image', width: 100, height: 80 });
+    await new Promise(r => setImmediate(r));
+    const overlay = h.document.body.children.find(c => c.id === 'lightboxOverlay');
+    assert.ok(overlay, 'overlay 已挂到 body');
+    const stage = overlay.querySelector('.lightbox-stage');
+    const img = overlay.querySelector('.lightbox-img');
+    const toolbar = overlay.querySelector('.lightbox-toolbar');
+    assert.ok(stage && img && toolbar, 'stage / img / toolbar 齐备');
+
+    // 点图片本身：不关闭（保留缩放/拖拽场景）
+    overlay.dispatch('click', { target: img });
+    assert.deepStrictEqual(h.calls.setOverlayActive, [true], '点图片不得关闭');
+    // 点工具条背景：不关闭（按钮各有独立出口）
+    overlay.dispatch('click', { target: toolbar });
+    assert.deepStrictEqual(h.calls.setOverlayActive, [true], '点工具条不得关闭');
+    // 真实 Chromium：pointer capture 会把图片上的 click target 重定向到 stage，
+    // 须靠 pointerdown 时的目标判定，不能误关
+    stage.dispatch('pointerdown', { target: img, clientX: 10, clientY: 10 });
+    stage.dispatch('pointerup', {});
+    overlay.dispatch('click', { target: stage });
+    assert.deepStrictEqual(h.calls.setOverlayActive, [true], 'capture 重定向的图片点击不得关闭');
+    // 点 stage 空白：关闭，恢复 overlay-active 打开前原值
+    overlay.dispatch('click', { target: stage });
+    assert.deepStrictEqual(h.calls.setOverlayActive, [true, false], '点非图片区域须关闭');
+    assert.equal(overlay.parentNode, null, '关闭后 overlay 脱离 DOM');
+  });
+
+  test('H5-b 拖拽平移后的 click 不误关；下一次普通点击仍可关闭', async () => {
+    const h = loadLightboxHarness();
+    h.sandbox.openLightbox({ id: 'img-6', type: 'image', width: 100, height: 80 });
+    await new Promise(r => setImmediate(r));
+    const overlay = h.document.body.children.find(c => c.id === 'lightboxOverlay');
+    const stage = overlay.querySelector('.lightbox-stage');
+
+    stage.dispatch('pointerdown', { clientX: 10, clientY: 10 });
+    stage.dispatch('pointermove', { clientX: 40, clientY: 40 });
+    stage.dispatch('pointerup', {});
+    overlay.dispatch('click', { target: stage });
+    assert.deepStrictEqual(h.calls.setOverlayActive, [true], '拖拽松手产生的 click 不得关闭');
+
+    // dragMoved 须在 click 后复位，否则后续普通点击会失效
+    overlay.dispatch('click', { target: stage });
+    assert.deepStrictEqual(h.calls.setOverlayActive, [true, false], '下一次普通点击仍能关闭');
   });
 
   test('H4 文件预览卡内容仅 textContent 渲染（innerHTML 不含文件内容，红线 3）', async () => {

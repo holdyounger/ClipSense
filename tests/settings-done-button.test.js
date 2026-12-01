@@ -172,7 +172,8 @@ describe('关窗行为一致性：设置层「完成」出口', () => {
 
   test('命令项点击仍自动关窗（行为不变）', () => {
     const src = read('src/renderer/tray-menu.html');
-    assert.match(src, /ipcRenderer\.send\('tray-menu:action', node\.action, checkedArg\);\s*requestClose\(\);/,
-      '普通命令项点击后仍立即关窗');
+    // 2026-12-01 三调试项拆分：普通项仍点完即关，仅 keepOpen 标记项（调试开关）例外
+    assert.match(src, /if\s*\(!node\.keepOpen\)\s*requestClose\(\);/,
+      '普通命令项无 keepOpen 标记，点击后仍立即关窗');
   });
 });

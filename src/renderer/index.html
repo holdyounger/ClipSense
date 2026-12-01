@@ -55,7 +55,7 @@
         <h2 class="welcome-title" id="welcomeTitle">欢迎使用 ClipSense</h2>
         <p class="welcome-version" id="welcomeVersion"></p>
         <p class="welcome-text" id="welcomeText">复制任意内容（Ctrl+C），它会自动出现在下方列表。<br>
-           双击列表条目可粘贴回原窗口；悬停顶部可展开搜索。</p>
+           双击列表条目可粘贴回原窗口；点 ⌕ 或按 Ctrl+F 搜索，点「筛选」按标签查找。</p>
         <button class="welcome-close" id="welcomeCloseBtn">开始使用</button>
       </div>
     </div>
@@ -65,23 +65,87 @@
       <small>全局快捷键 <kbd>Alt+V</kbd> 唤出窗口</small></span>
     </div>
 
-    <!-- 内容顶部工具区（2026-10-30 UI v3）：搜索栏 + 标签筛选常驻（参考稿：
-         搜索栏圆角胶囊带图标；筛选 chips 移出 footer） -->
-    <div class="content-top">
-      <div class="search-bar">
-        <button id="searchBtn" class="search-btn" title="搜索">
+    <!-- 紧凑命令带（2026-12-01 头部空间优化 B 方案）：tab + 折叠搜索 + 筛选徽标同排。
+         header 32/40px 常量零改动；搜索平时折叠为 ⌕ 图标，点击/Ctrl+F 在命令带内
+         原地展开（不新建覆盖层，故不遮挡 header 固定按钮）。保留全部原有 id  minimizing main.ts 改动。 -->
+    <div class="cmd-row" id="cmdRow">
+      <!-- 源顺序：搜索区在前（契约测试锚点），视觉顺序由 CSS order 调整为 tab → 搜索 → 筛选 -->
+      <div class="search-bar" id="cmdSearch">
+        <button id="searchBtn" class="search-btn" type="button" title="搜索">
           <svg class="search-btn-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
             <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/>
             <line x1="15.8" y1="15.8" x2="20" y2="20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
           </svg>
         </button>
-        <input type="text" id="searchInput" placeholder="搜索历史内容... 支持 date:昨天 和 #标签" autocomplete="off">
+        <input type="text" id="searchInput" placeholder="搜索 date: #标签" autocomplete="off">
+        <button id="searchCollapse" class="search-collapse" type="button" title="收起搜索（保留搜索词）" aria-label="收起搜索">✕</button>
       </div>
-      <div class="tag-filter" id="tagFilter" hidden></div>
+      <button id="searchToggle" class="search-toggle" type="button" aria-expanded="false" aria-controls="cmdSearch" title="搜索（Ctrl+F）">
+        <svg class="search-btn-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/>
+          <line x1="15.8" y1="15.8" x2="20" y2="20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </button>
+      <!-- 视图切换（2026-12-01）：单按钮胶囊 + 动态状态点，点胶囊切下一个、点状态点直达；共用同一 #list 容器 -->
+      <button class="view-switch" id="viewSwitch" type="button" aria-label="切换视图" title="当前：剪贴板 · 点击切到待办">
+        <span class="view-dots" id="viewDots" aria-hidden="true"></span>
+        <span class="view-switch-label" id="viewSwitchLabel">剪贴板</span>
+        <span class="todo-tab-count zero" id="todoTabCount">0</span>
+      </button>
+      <button id="filterTrigger" class="filter-trigger" type="button" aria-expanded="false" aria-haspopup="true" title="标签筛选">
+        <span id="filterBadge" class="filter-badge">筛选</span>
+      </button>
     </div>
+    <!-- 标签筛选浮层（2026-12-01）：absolute 定位覆盖列表顶部，零 layout shift；
+         复用 #tagFilter 与 .tag-filter-chip 委托，renderTagFilter 几乎零改 -->
+    <div class="filter-popover" id="filterPopover" hidden role="dialog" aria-label="标签筛选">
+      <div class="filter-popover-head" id="filterPopoverHead">标签筛选</div>
+      <div class="tag-filter" id="tagFilter"></div>
+    </div>
+    <!-- 单一列表容器（2026-12-01）：剪贴板/待办共用同一块区域，开关切换时原地重绘，不再靠 hidden 切两个 <main> -->
     <main class="list" id="list">
       <div class="empty">暂无剪贴板历史</div>
     </main>
+
+    <!-- 剪贴板转 Todo 确认卡片（2026-12-01）：同窗口 overlay，不新建窗口 -->
+    <div class="todo-confirm-overlay" id="todoConfirmOverlay" hidden>
+      <div class="todo-confirm-card" role="dialog" aria-modal="true" aria-labelledby="todoConfirmTitle">
+        <div class="todo-confirm-head">
+          <h2 id="todoConfirmTitle">转为待办</h2>
+          <button class="todo-confirm-close" id="todoConfirmClose" type="button" aria-label="关闭">✕</button>
+        </div>
+        <div class="todo-confirm-body">
+          <label class="todo-field-label" for="todoTitleInput">任务标题</label>
+          <input class="todo-title-input" id="todoTitleInput" type="text" autocomplete="off">
+          <div class="todo-due-row" id="todoDueRow" hidden>
+            <span class="todo-field-label">截止时间</span>
+            <span class="todo-due-chip" id="todoDueChip"></span>
+            <button class="todo-due-clear" id="todoDueClear" type="button" title="移除识别到的时间">移除</button>
+          </div>
+          <div class="todo-multi-row" id="todoMultiRow" hidden>
+            <span class="todo-field-label">多行清单</span>
+            <span id="todoMultiText"></span>
+            <div class="todo-line-picks" id="todoLinePicks"></div>
+          </div>
+          <div class="todo-field-row">
+            <span class="todo-field-label">优先级</span>
+            <div class="todo-priority-picks" id="todoPriorityPicks">
+              <button type="button" data-priority="low">低</button>
+              <button type="button" data-priority="medium" class="active">中</button>
+              <button type="button" data-priority="high">高</button>
+            </div>
+          </div>
+          <p class="todo-privacy-note">🔒 本地解析 · 内容不离开本机</p>
+        </div>
+        <div class="todo-confirm-actions">
+          <button class="todo-confirm-cancel" id="todoConfirmCancel" type="button">取消</button>
+          <button class="todo-confirm-ok" id="todoConfirmOk" type="button">确认添加</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 带操作按钮的 toast 容器（2026-12-01：查看待办 / 撤销恢复） -->
+    <div class="app-toast-host" id="appToastHost" aria-live="polite"></div>
 
     <!-- 返回顶部（2026-10-13 UI 重设计 v2）：单钮 + 环形进度（复用 pinBtn 倒计时环隐喻），
          滚动越深环越满；按钮在 #list 外避免随 innerHTML 重建被吞 -->
@@ -168,6 +232,8 @@
 
   <script src="i18n.js"></script>
   <script src="link-utils.js"></script>
+  <!-- 剪贴板转 Todo 本地解析（2026-12-01）：必须在 renderer.js / main.js 之前挂载 -->
+  <script src="todo-utils.js"></script>
   <script src="slide-anim.js"></script>
   <script src="renderer.js"></script>
   <script src="lightbox.js"></script>

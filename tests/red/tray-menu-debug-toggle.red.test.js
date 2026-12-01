@@ -11,6 +11,8 @@
  *       （现有两个调试项共用 _petDebugMode，勾一个另一个跟着变——第三个不得再挂上去）
  * DBG-03 DevTools 开/关：勾选 openDevTools、取消 closeDevTools，均作用于 trayMenuWindow
  * DBG-04 blur 让位：DevTools 打开时 blur 处理器不得 hide（否则点 DevTools 即消失）
+ *        2026-12-01 三状态拆分后升级为「任一窗口 DevTools 存活即不 hide」，
+ *        保证勾主面板/桌宠 DevTools（Detach 抢焦点）时菜单不被收起，可连续勾选。
  * DBG-05 自动复位：DevTools 被直接关闭（devtools-closed 事件）时开关回 false 并写回 config
  */
 const { test, describe } = require('node:test');
@@ -64,10 +66,11 @@ describe('托盘菜单调试模式开关', () => {
     assert.ok(i >= 0, '未找到托盘菜单窗 blur 处理器（穿透重置处）');
     const blur = main.slice(Math.max(0, i - 200), i + 400);
     assert.match(blur, /win\.on\('blur'/, '穿透重置应位于 blur 处理器内');
-    assert.match(blur, /_trayMenuDevToolsOpen\(\)/,
-      'blur 处理器必须先判 _trayMenuDevToolsOpen()：DevTools 打开时不隐藏');
+    assert.match(blur, /_anyDebugDevToolsOpen\(\)/,
+      'blur 处理器须先判 _anyDebugDevToolsOpen()：任一窗口 DevTools 存活就不隐藏，'
+      + '否则勾主面板/桌宠 DevTools 抢焦点时菜单被收起，无法连续勾选');
     // 判定函数：用 devToolsWebContents 存活判定（与 F12 主面板同法），不得用不可靠的 capturePage
-    const fn = main.slice(main.indexOf('_trayMenuDevToolsOpen(): boolean'), main.indexOf('_trayMenuDevToolsOpen(): boolean') + 600);
+    const fn = main.slice(main.indexOf('_anyDebugDevToolsOpen(): boolean'), main.indexOf('_anyDebugDevToolsOpen(): boolean') + 600);
     assert.match(fn, /devToolsWebContents/, 'DevTools 打开判定须用 devToolsWebContents 存活判定');
     assert.doesNotMatch(fn, /capturePage/, '禁止用 capturePage 判定（主面板 F12 已踩过不可靠）');
   });

@@ -218,11 +218,11 @@ window.__clipSenseBarApplyEdge = function (edge) {
   if (!cav || !bead) return;
   if (edge === 'left') {
     cav.style.left = '0px'; cav.style.right = 'auto';
-    cav.style.background = 'linear-gradient(90deg, rgba(162,155,254,.85), rgba(255,255,255,.5) 55%, transparent)';
+    cav.style.background = 'linear-gradient(90deg, color-mix(in srgb, var(--accent-hover,#a29bfe) 85%, transparent), rgba(255,255,255,.5) 55%, transparent)';
     bead.style.left = '2px'; bead.style.right = 'auto';
   } else {
     cav.style.right = '0px'; cav.style.left = 'auto';
-    cav.style.background = 'linear-gradient(270deg, rgba(162,155,254,.85), rgba(255,255,255,.5) 55%, transparent)';
+    cav.style.background = 'linear-gradient(270deg, color-mix(in srgb, var(--accent-hover,#a29bfe) 85%, transparent), rgba(255,255,255,.5) 55%, transparent)';
     bead.style.right = '2px'; bead.style.left = 'auto';
   }
 };

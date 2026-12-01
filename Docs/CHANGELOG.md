@@ -5,6 +5,30 @@
 > [GitHub Releases](https://github.com/holdyounger/ClipSense/releases)。
 
 ---
+## v1.0.27（2026-12-01）—— 剪贴板转 Todo、托盘收窄与发布链修复批次
+
+### ✨ 新功能
+
+- **剪贴板转 Todo（自动识别 + 手动入口双通道）**：新增 `todo-utils.ts` 结构化解析层，识别自然语言时间词（明天下午 3 点前 / 下周三 / 月底二期）与显式待办标记，不再只认 `- [ ]`/`TODO:`；命中高置信 `meeting`/`todo` 且非敏感条目时行内静默徽标「✦ 可转 Todo」+ 询问条（添加/忽略），忽略后记忆；actions 区「转 Todo」按钮作漏判保底入口。复用 `StorageItem.todo` 字段（pinned 同款），支持勾选完成与撤销
+- **剪贴板/待办单容器胶囊切换**：两块视图共用唯一列表容器，单按钮胶囊点击即切 + 状态点指示当前视图 + 左右滑动转场（只动 transform/opacity 不触 layout）；`VIEWS` 配置数组驱动，扩展新视图（如收藏）仅需加一项；减弱动效偏好下动画全关
+- **面板头部紧凑化（B 方案）**：header 按紧凑版式收口；搜索回归 34px 命令带内——平时折叠为 ⌕，点击 / Ctrl+F 原地展开并聚焦，✕ / Esc 收起且不清词；覆盖式搜索（C 方案）因遮挡 header 右侧固定按钮被否决
+- **调试模式三状态拆分**：开发调试入口拆为三态，勾选即弹出、勾选后不关闭菜单，避免反复进入
+
+### 🛠 修复
+
+- **贴边模式适配主题色**：贴边触发条是独立 `data:URL` 文档，主题注入虽遍历所有窗口覆盖 `--accent`，但 4 处装饰色写死默认紫（Windows 辉光条渐变/阴影、macOS 脉冲光晕与箭头、光珠渐变、柜内 cavity 亮光），换肤纹丝不动；现全部改为消费 `var(--accent, fallback)` / `color-mix(in srgb, var(--accent) …)`，紫色仅留 fallback 兜底注入竞态
+- **托盘菜单收窄至 220px + 菜单/系统合并**：定位到真实宽度由窗口初始 width 决定（`card width:100%` 填满视口 → measure 回传视口宽），窗口初始 320→220、双端 clamp 下限 240→210；body/card/item 内边距、段条 min-width、色板 8→6 列、RGB 输入等撑宽元素同步收紧；系统项（检查更新/关于/清空历史/调试模式）并入菜单层，段条 6 键→5 键
+- **标签筛选浮层被条目遮挡 / 条目视觉对齐原型**：调整层叠关系与 item 视觉细节，修复筛选浮层被压住的问题
+- **CI 发布链时序修复**：`0ae0444` 在 macOS job 内新增 `gh release upload`，但 Release 由末尾 `Create Release` job 创建（needs 两个 build job），新 tag 触发时上传先于 Release 存在而失败 → macOS job 红 → Release 被跳过。删除该提前上传步骤，将 `.blockmap` 与 `latest-mac.yml`（自升级依赖）并入 macOS artifact，统一由 `Create Release` 上传；保留 koffi arm64/x64 架构隔离与自检
+- **需求归档规范落地**：`archive/` 按需求独立目录，固定 `需求文档/` + `原始demo/`；历史 PRD 与原型从 `Docs/`、`demo/` 移入；`.gitignore` 白名单保证 `archive/README.md` 与 GEO-11 fixture 随仓库同步；README、CHANGELOG 与原型内路径引用同步修正
+
+### 🧪 验证
+
+- 全量自动化测试 **1108/1108** 通过（v1.0.26 基线 1034）；`npx tsc --noEmit` 通过；`build:ts` 同步 36 个静态资源
+- CDP 实测托盘菜单 220px 视口：四层宽度全 220、零横向溢出、段条单行不折行，展开态色板/RGB 无溢出；菜单层文本确认含系统项（合并生效）
+- 新增契约覆盖：贴边主题色（7 条）、视图切换、Todo UI/解析、头部紧凑、调试模式拆分；红灯回归保持
+- 未做实机 GUI 走查（当前环境无显示器）：建议改主题色后肉眼确认贴边条跟随变色、托盘菜单实机观感
+
 ## v1.0.26（2026-11-30）—— 弹层可见性与 actions 按钮样式收口
 
 ### 🛠 修复
@@ -145,7 +169,7 @@
 ### 🧪 验证
 
 - `npx tsc --noEmit` 通过；全量单测 809 项全绿（0 失败/0 跳过）；`build:ts` 静态资源 33 个同步一致
-- 唱歌音符层未破坏 DOM/动作映射（4 个守护测试）；悬停方案对比 demo 独立归档（`demo/hover-scheme-demo.html`，不参与构建）
+- 唱歌音符层未破坏 DOM/动作映射（4 个守护测试）；悬停方案对比 demo 独立归档（`archive/互动菜单独立窗口-2026-11-15/原始demo/hover-scheme-demo.html`，不参与构建）
 
 ## v1.0.18（2026-11-15）—— 形象工坊 + 动作管理适配批次（Skill 生态首版）
 

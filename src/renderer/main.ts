@@ -19,6 +19,33 @@
 /** 历史条目（渲染层消费视图 = renderer.ts ClipboardItem + preview 字段） */
 type MainHistoryItem = ClipboardItem & { preview?: string };
 
+/** 待办数据（2026-12-01 剪贴板转 Todo，与 StorageItem.todo 同形） */
+interface MainTodoData {
+  title: string;
+  dueText: string;
+  dueLabel: string;
+  priority: 'low' | 'medium' | 'high';
+  tags: string[];
+  completed: boolean;
+  createdAt: number;
+  sourceLine?: number;
+}
+
+/** todo-utils 暴露的解析 API（脚本全局 window.__clipSenseTodoUtils） */
+interface TodoUtilsApi {
+  parseTodo: (text: string) => MainTodoData;
+  nonEmptyLines: (text: string) => string[];
+  isAutoCandidate: (item: { tags?: string[]; todo?: unknown; type?: string }) => boolean;
+  plainTitle: (text: string) => string;
+}
+
+/** 当前确认卡片上下文（2026-12-01） */
+interface TodoConfirmCtx {
+  item: MainHistoryItem;
+  todo: MainTodoData;
+  lineIndex: number;
+}
+
 /** getTagSettings / onTagSettingsUpdated 载荷 */
 interface RendererTagSettings {
   enabled: boolean;
@@ -68,6 +95,10 @@ interface Window {
     openPath: (path: string) => Promise<{ ok?: boolean; error?: string }>;
     simulateInput: (id: string) => Promise<{ ok?: boolean; error?: string }>;
     removeItem: (id: string) => Promise<unknown>;
+    /** 剪贴板转 Todo（2026-12-01 D2） */
+    setItemTodo: (id: string, todo: MainTodoData) => Promise<{ ok?: boolean; error?: string }>;
+    removeItemTodo: (id: string) => Promise<{ ok?: boolean; error?: string }>;
+    toggleTodoComplete: (id: string) => Promise<{ ok?: boolean; completed?: boolean; error?: string }>;
     toggleItemPin: (id: string) => Promise<{ ok?: boolean; pinned?: boolean; count?: number; error?: string }>;
     /** 图片全尺寸（lightbox 专用；红线 2：只收 id） */
     getImageFull: (id: string) => Promise<{ ok?: boolean; dataUrl?: string; width?: number; height?: number; mimeType?: string; size?: number; downsampled?: boolean; error?: string }>;
@@ -165,6 +196,205 @@ let tagRulesCache: Array<{ id: string; name: string; pattern: string; enabled: b
 function getTagRuleName(id: string): string | null {
   const r = tagRulesCache.find(x => x.id === id);
   return r ? r.name : null;
+}
+
+// ========== 剪贴板转 Todo（2026-12-01） ==========
+// 2026-12-01 单容器改造：待办与剪贴板共用 #list，不再有独立 #todoList <main>；
+// 视图切换为单按钮胶囊 #viewSwitch：点胶囊切下一个视图，点状态点直达，左右滑动转场。
+// 扩展新视图（后续出口动作）：在 ViewId 加成员 + VIEWS 加一项 + renderActiveList 加分支即可。
+type ViewId = 'clipboard' | 'todo';
+const VIEWS: ReadonlyArray<{ id: ViewId; label: string }> = [
+  { id: 'clipboard', label: '剪贴板' },
+  { id: 'todo', label: '待办' },
+];
+const viewSwitchEl = document.getElementById('viewSwitch') as HTMLElement;
+const viewDotsEl = document.getElementById('viewDots') as HTMLElement;
+const viewSwitchLabelEl = document.getElementById('viewSwitchLabel') as HTMLElement;
+const todoTabCountEl = document.getElementById('todoTabCount') as HTMLElement;
+// 状态点与指示块由 JS 生成（数量 = VIEWS.length，可扩展）
+const viewDotEls: HTMLElement[] = [];
+const viewDotInkEl = document.createElement('span');
+viewDotInkEl.className = 'view-dot-ink';
+VIEWS.forEach((view, i) => {
+  const dot = document.createElement('i');
+  dot.className = 'view-dot' + (i === 0 ? ' on' : '');
+  dot.setAttribute('data-view-index', String(i));
+  dot.addEventListener('click', (e) => {
+    e.stopPropagation(); // 点状态点直达，不触发胶囊「切下一个」
+    switchPanel(view.id, i > VIEWS.findIndex(v => v.id === activePanel) ? 1 : -1);
+  });
+  viewDotsEl.appendChild(dot);
+  viewDotEls.push(dot);
+});
+viewDotsEl.appendChild(viewDotInkEl);
+const confirmOverlay = document.getElementById('todoConfirmOverlay') as HTMLElement;
+const confirmCloseBtn = document.getElementById('todoConfirmClose') as HTMLElement;
+const confirmCancelBtn = document.getElementById('todoConfirmCancel') as HTMLElement;
+const confirmOkBtn = document.getElementById('todoConfirmOk') as HTMLElement;
+const confirmTitleInput = document.getElementById('todoTitleInput') as HTMLInputElement;
+const confirmDueRow = document.getElementById('todoDueRow') as HTMLElement;
+const confirmDueChip = document.getElementById('todoDueChip') as HTMLElement;
+const confirmDueClear = document.getElementById('todoDueClear') as HTMLElement;
+const confirmMultiRow = document.getElementById('todoMultiRow') as HTMLElement;
+const confirmMultiText = document.getElementById('todoMultiText') as HTMLElement;
+const confirmLinePicks = document.getElementById('todoLinePicks') as HTMLElement;
+const confirmPriorityPicks = document.getElementById('todoPriorityPicks') as HTMLElement;
+const toastHost = document.getElementById('appToastHost') as HTMLElement;
+
+let activePanel: ViewId = 'clipboard';
+const ignoredTodoIds = new Set<string>(); // D1-B：逐条忽略（会话内存，重启重置）
+let confirmCtx: TodoConfirmCtx | null = null;
+let confirmOpen = false; // 显式开合状态（不依赖 DOM stub 的 hidden 属性）
+let highlightTodoId: string | null = null; // 确认后从 toast 跳转 tab 时高亮
+
+function getTodoUtils(): TodoUtilsApi | null {
+  const api = (window as unknown as { __clipSenseTodoUtils?: Partial<TodoUtilsApi> }).__clipSenseTodoUtils;
+  if (!api || typeof api.parseTodo !== 'function') return null;
+  return api as TodoUtilsApi;
+}
+
+/** 带操作按钮的 toast（2026-12-01）：返回移除函数，供撤销/跳转后关闭 */
+function showActionToast(msg: string, actionLabel: string, onAction: () => void, ms = 5000): () => void {
+  const el = document.createElement('div');
+  el.className = 'app-toast app-toast--action';
+  const text = document.createElement('span');
+  text.textContent = msg;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = actionLabel;
+  btn.addEventListener('click', () => { onAction(); remove(); });
+  el.appendChild(text);
+  el.appendChild(btn);
+  toastHost.appendChild(el);
+  const timer = setTimeout(remove, ms);
+  function remove(): void {
+    clearTimeout(timer);
+    el.remove();
+  }
+  return remove;
+}
+
+/** 统一渲染入口（2026-12-01 单容器）：按当前视图把内容画进同一块 #list。
+ *  所有数据刷新路径（轮询/搜索/筛选/置顶）都走这里，避免待办视图被剪贴板渲染冲掉。 */
+function renderActiveList(shown: ReturnType<typeof filterHistory>): void {
+  if (activePanel === 'todo') {
+    renderTodoList();
+    return;
+  }
+  const paint = renderHistory; // 内部调用取别名，避免下方批量替换误伤成递归
+  paint(listEl, shown, renderHandlers, renderCtx);
+}
+
+/** 切换视图（2026-12-01 胶囊 + 左右滑动）：dir=1 下一视图（新内容从右滑入），dir=-1 上一视图（从左滑入）。
+ *  共用同一 #list 原地重绘；切视图清搜索避免语义串味。 */
+function switchPanel(panel: ViewId, dir: 1 | -1 = 1): void {
+  if (panel === activePanel) return; // 幂等：点当前视图的状态点不重播动画
+  const oldPanel = activePanel;
+  activePanel = panel;
+  const idx = VIEWS.findIndex(v => v.id === panel);
+  const view = VIEWS[idx];
+
+  // 胶囊外观：当前视图名 + 下一个视图提示 + 状态点点亮 + 指示块 transform 滑动
+  viewSwitchLabelEl.textContent = view.label;
+  const next = VIEWS[(idx + 1) % VIEWS.length];
+  viewSwitchEl.title = `当前：${view.label} · 点击切到${next.label}`;
+  viewSwitchEl.setAttribute('aria-label', `切换到${next.label}视图`);
+  viewDotEls.forEach((dot, i) => dot.classList.toggle('on', i === idx));
+  viewDotInkEl.style.transform = `translateX(${idx * 12}px)`;
+  viewSwitchEl.classList.remove('tapped');
+  void viewSwitchEl.offsetWidth;
+  viewSwitchEl.classList.add('tapped');
+
+  if (searchQuery) {
+    searchQuery = '';
+    searchInput.value = '';
+    syncSearchToggleDot();
+  }
+  collapseSearch();
+  closeFilterPopover();
+
+  // 左右滑动转场：先渲染新内容到 #list，再把旧内容快照叠成 ghost 从反方向滑出。
+  // dir=1（下一视图）：ghost 向左滑出，新内容从右滑入；dir=-1 反之。
+  // 用快照而非移动节点：renderHistory / renderTodoList 都只写 innerHTML，不依赖节点身份。
+  const oldHtml = listEl.innerHTML;
+  renderActiveList(filterHistory(fullHistory));
+  const ghost = document.createElement('div');
+  ghost.className = 'view-ghost ' + (dir > 0 ? 'out-left' : 'out-right');
+  ghost.innerHTML = oldHtml;
+  listEl.appendChild(ghost);
+  // 新内容从反方向滑入（ghost 绝对定位盖在上层滑走，露出下面滑入的新内容）
+  listEl.classList.remove('view-enter-right', 'view-enter-left');
+  void listEl.offsetWidth;
+  listEl.classList.add(dir > 0 ? 'view-enter-right' : 'view-enter-left');
+  // 动画结束摘除 ghost 与临时类（桩环境 remove 是空操作，但内存无副作用）
+  setTimeout(() => {
+    ghost.remove();
+    listEl.classList.remove('view-enter-right', 'view-enter-left');
+  }, 400);
+  void oldPanel; // 保留旧视图索引语义，便于后续扩展动画方向
+}
+
+/** 渲染待办视图到同一 #list：分未完成 / 已完成两组，复用条目数据 */
+function renderTodoList(): void {
+  const todos = fullHistory.filter(i => i.todo);
+  const pending = todos.filter(i => !i.todo!.completed);
+  const done = todos.filter(i => i.todo!.completed);
+  todoTabCountEl.textContent = String(pending.length);
+  todoTabCountEl.classList.toggle('zero', pending.length === 0);
+
+  if (!todos.length) {
+    listEl.innerHTML = '<div class="empty">还没有待办 · 在剪贴板条目上点「✦ 转待办」开始</div>';
+    return;
+  }
+  listEl.innerHTML = '';
+  const build = (item: MainHistoryItem): HTMLElement => {
+    const el = document.createElement('div');
+    el.className = 'todo-row' + (item.todo!.completed ? ' done' : '') + (highlightTodoId === item.id ? ' highlight' : '');
+    const check = document.createElement('button');
+    check.className = 'todo-check' + (item.todo!.completed ? ' done' : '');
+    check.type = 'button';
+    check.textContent = item.todo!.completed ? '☑' : '☐';
+    check.setAttribute('aria-label', item.todo!.completed ? '标记为未完成' : '标记为已完成');
+    check.addEventListener('click', (e) => { e.stopPropagation(); void onToggleTodoComplete(item); });
+    const body = document.createElement('div');
+    body.className = 'todo-row-body';
+    const title = document.createElement('div');
+    title.className = 'todo-row-title';
+    title.textContent = item.todo!.title;
+    const meta = document.createElement('div');
+    meta.className = 'todo-row-meta';
+    const bits: string[] = [];
+    if (item.todo!.dueLabel) bits.push('⏰ ' + item.todo!.dueLabel);
+    if (item.todo!.priority !== 'medium') bits.push('! ' + item.todo!.priority);
+    meta.textContent = bits.join(' · ');
+    body.appendChild(title);
+    if (bits.length) body.appendChild(meta);
+    const undo = document.createElement('button');
+    undo.className = 'todo-row-undo';
+    undo.type = 'button';
+    undo.textContent = '撤销转换';
+    undo.title = '移除待办，恢复为普通剪贴板条目';
+    undo.addEventListener('click', (e) => { e.stopPropagation(); void onUndoConvert(item); });
+    el.appendChild(check);
+    el.appendChild(body);
+    el.appendChild(undo);
+    return el;
+  };
+  if (pending.length) {
+    const h = document.createElement('div');
+    h.className = 'todo-group-head';
+    h.textContent = `待完成 (${pending.length})`;
+    listEl.appendChild(h);
+    pending.forEach(i => listEl.appendChild(build(i)));
+  }
+  if (done.length) {
+    const h = document.createElement('div');
+    h.className = 'todo-group-head done';
+    h.textContent = `已完成 (${done.length})`;
+    listEl.appendChild(h);
+    done.forEach(i => listEl.appendChild(build(i)));
+  }
+  highlightTodoId = null;
 }
 
 // ========== 标签搜索（2026-09-11，[ClipSense] 标签搜索支持） ==========
@@ -381,6 +611,7 @@ const renderCtx = {
   // T4 空态区分（2026-11-02）：getter 动态回读 searchQuery——renderHistory 空态分支
   // 需要区分「真空历史」与「无匹配」两种空态（spec S6）
   get searchQuery() { return searchQuery; },
+  ignoredTodoIds,
 };
 
 /** 轻量 toast（2026-11-11 FR5）：置顶位满等即时反馈，2s 自动消失 */
@@ -403,7 +634,15 @@ const renderHandlers: RenderHandlers = {
     }
     await refresh();
   },
-  onClearSearch: () => collapseSearch(),
+  onClearSearch: () => clearSearchQuery(),
+  // 剪贴板转 Todo（2026-12-01）：自动提示由 renderer.ts 委托派发至此
+  onAutoTodo: (item) => openTodoConfirm(item),
+  onIgnoreTodo: (item) => {
+    ignoredTodoIds.add(item.id);
+    renderActiveList(filterHistory(fullHistory));
+    showToast('已忽略此条的自动提示，仍可手动转换');
+  },
+  onToggleTodo: (item) => void onToggleTodoComplete(item),
   onCopy: async (item, el) => {
     const res = await window.clipboardAPI.copyItem(item.id);
     if (res.ok) {
@@ -895,7 +1134,23 @@ function renderTagFilter(): void {
   for (const id of ids) {
     tagFilterEl.appendChild(mkChip(id, getTagDisplayName(id) || t(tagI18nKey(id))));
   }
+  // 头部紧凑 B 方案：筛选徽标同步当前筛选态
+  if (filterBadgeEl) {
+    filterBadgeEl.textContent = activeTagFilter
+      ? (getTagDisplayName(activeTagFilter) || t(tagI18nKey(activeTagFilter)))
+      : t('filterAll');
+    if (filterTriggerEl) filterTriggerEl.classList.toggle('has-filter', activeTagFilter !== null);
+  }
 }
+
+// ========== 筛选浮层（2026-12-01 头部紧凑 B 方案） ==========
+/** 打开/关闭标签筛选浮层；absolute 定位零 layout shift，不抢焦点（不夺焦） */
+function setFilterPopover(open: boolean): void {
+  filterPopoverOpen = open;
+  if (filterPopoverEl) filterPopoverEl.hidden = !open;
+  if (filterTriggerEl) filterTriggerEl.setAttribute('aria-expanded', String(open));
+}
+function closeFilterPopover(): void { setFilterPopover(false); }
 
 /**
  * 应用标签设置（启动拉取 / 托盘变更广播共用入口）：
@@ -910,7 +1165,7 @@ function applyTagSettings(settings: RendererTagSettings | null): void {
     activeTagFilter = null;
   }
   renderTagFilter();
-  renderHistory(listEl, filterHistory(fullHistory), renderHandlers, renderCtx);
+  renderActiveList(filterHistory(fullHistory));
   updateStats();
 }
 
@@ -925,16 +1180,175 @@ async function initTagSettings(): Promise<void> {
   }
 }
 
+// ===== 确认卡片（2026-12-01） =====
+/** 打开确认卡片：解析原文 → 填充字段 → 展示多行提示 */
+function openTodoConfirm(item: MainHistoryItem): void {
+  const utils = getTodoUtils();
+  if (!utils) return;
+  const text = typeof item.text === 'string' ? item.text
+    : (typeof item.plainText === 'string' ? item.plainText : '');
+  const parsed = utils.parseTodo(text);
+  confirmCtx = { item, todo: parsed, lineIndex: 0 };
+  confirmTitleInput.value = parsed.title;
+  confirmDueClear.dataset.removed = 'false';
+  renderConfirmDue();
+  renderConfirmMulti(text, utils);
+  setConfirmPriority('medium');
+  confirmOverlay.hidden = false;
+  confirmOpen = true;
+  // overlay 打开期间挂起自动隐藏倒计时（沿 welcome/rules overlay 基线机制）
+  const w = window as unknown as { __overlayWasActive?: { value: boolean } };
+  if (!w.__overlayWasActive) w.__overlayWasActive = { value: false };
+  w.__overlayWasActive.value = true;
+  if (typeof window.clipboardAPI.setOverlayActive === 'function') window.clipboardAPI.setOverlayActive(true);
+  setTimeout(() => confirmTitleInput.focus(), 0);
+}
+
+function renderConfirmDue(): void {
+  if (!confirmCtx) return;
+  const label = confirmCtx.todo.dueLabel;
+  if (!label || confirmDueClear.dataset.removed === 'true') {
+    confirmDueRow.hidden = true;
+    confirmCtx.todo.dueText = '';
+    confirmCtx.todo.dueLabel = '';
+    return;
+  }
+  confirmDueRow.hidden = false;
+  confirmDueChip.textContent = label;
+  confirmDueChip.title = confirmCtx.todo.dueText;
+}
+
+function renderConfirmMulti(text: string, utils: TodoUtilsApi): void {
+  const lines = utils.nonEmptyLines(text);
+  if (lines.length <= 1) { confirmMultiRow.hidden = true; return; }
+  confirmMultiRow.hidden = false;
+  confirmMultiText.textContent = `检测到 ${lines.length} 行，本期仅转换第 1 行`;
+  confirmLinePicks.innerHTML = '';
+  lines.forEach((line, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'todo-line-pick' + (i === 0 ? ' active' : '');
+    b.textContent = `第 ${i + 1} 行`;
+    b.title = line.slice(0, 60);
+    b.addEventListener('click', () => {
+      if (!confirmCtx) return;
+      confirmCtx.lineIndex = i;
+      const utils2 = getTodoUtils();
+      const reParsed = utils2 ? utils2.parseTodo(line) : confirmCtx.todo;
+      confirmCtx.todo = { ...reParsed, priority: confirmCtx.todo.priority };
+      confirmTitleInput.value = reParsed.title;
+      confirmDueClear.dataset.removed = 'false';
+      renderConfirmDue();
+      confirmLinePicks.querySelectorAll('button').forEach((x, j) => x.classList.toggle('active', j === i));
+    });
+    confirmLinePicks.appendChild(b);
+  });
+}
+
+function setConfirmPriority(p: 'low' | 'medium' | 'high'): void {
+  confirmPriorityPicks.querySelectorAll('button').forEach(b => b.classList.toggle('active', (b as HTMLElement).dataset.priority === p));
+  if (confirmCtx) confirmCtx.todo.priority = p;
+}
+
+function closeTodoConfirm(): void {
+  confirmOverlay.hidden = true;
+  confirmOpen = false;
+  confirmCtx = null;
+  const w = window as unknown as { __overlayWasActive?: { value: boolean } };
+  if (w.__overlayWasActive) w.__overlayWasActive.value = false;
+  if (typeof window.clipboardAPI.setOverlayActive === 'function') window.clipboardAPI.setOverlayActive(false);
+  // 收起后把焦点还给搜索框（与现有交互一致）；DOM 测试 mock 无此方法时静默跳过
+  if (typeof window.clipboardAPI.focusSearch === 'function') window.clipboardAPI.focusSearch().catch(() => {});
+}
+
+async function onConfirmTodo(): Promise<void> {
+  if (!confirmCtx) return;
+  const ctx = confirmCtx;
+  ctx.todo.title = confirmTitleInput.value.trim() || ctx.todo.title;
+  ctx.todo.sourceLine = ctx.lineIndex;
+  closeTodoConfirm();
+  const r = await window.clipboardAPI.setItemTodo(ctx.item.id, ctx.todo);
+  if (!r || r.ok === false) {
+    showToast(r && r.error ? r.error : '添加待办失败');
+    return;
+  }
+  await refresh();
+  highlightTodoId = ctx.item.id;
+  if (activePanel === 'todo') renderTodoList();
+  showActionToast('已添加待办', '查看待办 →', () => {
+    switchPanel('todo');
+    renderTodoList();
+  });
+}
+
+async function onToggleTodoComplete(item: MainHistoryItem): Promise<void> {
+  const before = item.todo!.completed;
+  const r = await window.clipboardAPI.toggleTodoComplete(item.id);
+  if (!r || r.ok === false) { showToast('操作失败'); return; }
+  await refresh();
+  if (activePanel === 'todo') renderTodoList();
+  showActionToast(before ? '已标记为未完成' : '已完成', '撤销', () => void onToggleTodoComplete(item));
+}
+
+async function onUndoConvert(item: MainHistoryItem): Promise<void> {
+  const savedTodo = item.todo!;
+  const r = await window.clipboardAPI.removeItemTodo(item.id);
+  if (!r || r.ok === false) { showToast('撤销失败'); return; }
+  await refresh();
+  if (activePanel === 'todo') renderTodoList();
+  showActionToast('已撤销转换', '恢复', async () => {
+    await window.clipboardAPI.setItemTodo(item.id, savedTodo);
+    await refresh();
+    if (activePanel === 'todo') renderTodoList();
+  });
+}
+
+// ===== 确认卡片事件绑定（只绑一次） =====
+confirmCloseBtn.addEventListener('click', closeTodoConfirm);
+confirmCancelBtn.addEventListener('click', closeTodoConfirm);
+confirmOkBtn.addEventListener('click', () => void onConfirmTodo());
+confirmDueClear.addEventListener('click', () => {
+  confirmDueClear.dataset.removed = 'true';
+  renderConfirmDue();
+});
+confirmPriorityPicks.addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-priority]');
+  if (b) setConfirmPriority(b.dataset.priority as 'low' | 'medium' | 'high');
+});
+confirmOverlay.addEventListener('click', (e) => { if (e.target === confirmOverlay) closeTodoConfirm(); });
+// 胶囊主体：点一下切到下一个视图（循环）；状态点的直达监听在生成时已绑定
+viewSwitchEl.addEventListener('click', () => {
+  const idx = VIEWS.findIndex(v => v.id === activePanel);
+  const next = VIEWS[(idx + 1) % VIEWS.length];
+  switchPanel(next.id, 1);
+});
+confirmTitleInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); void onConfirmTodo(); }
+  else if (e.key === 'Escape') { e.preventDefault(); closeTodoConfirm(); }
+});
+document.addEventListener('keydown', (e) => {
+  if (!confirmOpen) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeTodoConfirm(); }
+  else if (e.key === 'Enter' && document.activeElement !== confirmDueClear && document.activeElement !== confirmCancelBtn) {
+    e.preventDefault();
+    void onConfirmTodo();
+  }
+});
+
 async function refresh(): Promise<void> {
   fullHistory = await window.clipboardAPI.getHistory();
   const shown = filterHistory(fullHistory);
-  renderHistory(listEl, shown, renderHandlers, renderCtx);
+  renderActiveList(shown);
   if (headerHoverUi) headerHoverUi.markListRebuilt(); // 列表重建后的帧内不做 FLIP（只瞬切）
   entryAnim.handleRendered(listEl as unknown as EntryListContainer); // 新条目入场判定（方案 B）
   dockEffect.handleRendered(); // dock 放大状态对齐（新节点无内联 transform）
   renderTagFilter();
   updateStats();
   syncHeaderExpanded(); // 数据刷新后同步辅助行可见态（约束 4 状态联动）
+  // 剪贴板转 Todo（2026-12-01）：待办角标实时同步（renderActiveList 已按视图原地重绘，无需再调 renderTodoList）
+  const pendingCount = fullHistory.filter(i => i.todo && !i.todo.completed).length;
+  todoTabCountEl.textContent = String(pendingCount);
+  todoTabCountEl.classList.toggle('zero', pendingCount === 0);
 }
 
 // ========== 下拉菜单 ==========
@@ -953,7 +1367,18 @@ async function refresh(): Promise<void> {
 // 杜绝「列表被过滤但看不到搜索框」的隐形过滤不一致。不隐藏窗口。
 const headerEl = document.getElementById('header')!;
 const searchBtn = document.getElementById('searchBtn')!;
-let searchOpen = false; // 2026-10-30 v3.1：搜索迁出 header（Content 常驻），展开态状态机退役
+// 头部紧凑命令带（2026-12-01 B 方案）：折叠搜索 + 筛选浮层
+const cmdRowEl = document.getElementById('cmdRow');
+const searchToggleEl = document.getElementById('searchToggle');
+const searchCollapseEl = document.getElementById('searchCollapse');
+const filterTriggerEl = document.getElementById('filterTrigger');
+const filterBadgeEl = document.getElementById('filterBadge');
+const filterPopoverEl = document.getElementById('filterPopover');
+let searchExpanded = false; // 命令带搜索展开态（折叠态隐藏输入框，仅显 ⌕）
+// 兼容别名：search-ux.dom.test.js 的 harness 通过 eval 读取 searchOpen 观测展开态。
+// 2026-12-01 B 方案后展开态由 searchExpanded 承载，此处保持同步以维持既有回归测试可读。
+let searchOpen = false;
+let filterPopoverOpen = false;
 
 /** 光标移到输入框末尾（Ctrl+F 语义：已有词仅重新聚焦，不清词） */
 function setCursorToEnd(): void {
@@ -969,8 +1394,21 @@ function setCursorToEnd(): void {
  * @param {boolean} [opts.focus=true] 是否走 focusSearch IPC + 输入框聚焦；
  *   false = 仅视觉展开（重显自洽规则），绝不抢焦点、不触发 setSearchActive。
  */
+/** 折叠搜索 ⌕ 的小圆点：有词时常驻，提示"过滤仍生效"（收起不清词，避免隐形过滤） */
+function syncSearchToggleDot(): void {
+  if (searchToggleEl) searchToggleEl.classList.toggle('has-query', searchQuery.trim() !== '');
+}
+
+/**
+ * 展开命令带内搜索（2026-12-01 B 方案）。同一组 DOM 切 class，不新建覆盖层——
+ * 因此 header 右侧固定按钮完全不受遮挡（C 方案覆盖式在此失败）。
+ * @param focus=false 仅视觉展开（重显自洽），不抢焦点、不触发 setSearchActive。
+ */
 async function openSearch({ focus = true }: { focus?: boolean } = {}): Promise<void> {
-  // 常驻搜索（2026-10-30 v3.1）：无展开态，直达聚焦链路
+  searchExpanded = true;
+  searchOpen = true; // 兼容旧回归测试的可观测别名
+  if (cmdRowEl) cmdRowEl.classList.add('search-expanded');
+  if (searchToggleEl) searchToggleEl.setAttribute('aria-expanded', 'true');
   if (!focus) return;
   // 先等主进程 setFocusable(true)+focus() 完成，再做 DOM 聚焦（不夺焦架构的时序要求）
   try {
@@ -981,32 +1419,43 @@ async function openSearch({ focus = true }: { focus?: boolean } = {}): Promise<v
 }
 
 /**
- * 收起并清词（任何收起路径统一出口；幂等，可重入）。
- * blurSearch + setSearchActive(false) 恢复自动隐藏倒计时（与主进程双保险链路一致）。
+ * 收起搜索（2026-12-01 B 方案）：收起但**保留词**，过滤结果不丢。
+ * blurSearch + setSearchActive(false) 恢复自动隐藏倒计时。幂等可重入。
  */
 function collapseSearch(): void {
-  // 常驻搜索语义（2026-10-30 UI v3）：只清词恢复未过滤列表，不收起不夺焦
-  if (searchQuery === '') return; // 幂等短路
-  searchQuery = '';
-  searchInput.value = '';
-  refresh(); // 列表回到未过滤态（async，fire-and-forget）
+  if (!searchExpanded) return;
+  searchExpanded = false;
+  searchOpen = false; // 兼容旧回归测试的可观测别名
+  if (cmdRowEl) cmdRowEl.classList.remove('search-expanded');
+  if (searchToggleEl) searchToggleEl.setAttribute('aria-expanded', 'false');
+  syncSearchToggleDot();
   window.clipboardAPI.blurSearch();
   window.clipboardAPI.setSearchActive(false);
 }
 
+/** 清词（Esc 在搜索已收起时触发 / 无匹配空态清除按钮）：恢复未过滤列表 */
+function clearSearchQuery(): void {
+  if (searchQuery === '') return;
+  searchQuery = '';
+  searchInput.value = '';
+  syncSearchToggleDot();
+  refresh(); // 列表回到未过滤态（async，fire-and-forget）
+}
+
 /**
- * Esc：展开态 = 清词+收起+恢复自动隐藏（一次完成）；未展开 = 无动作；
- * IME 组合中（e.isComposing）忽略；标签筛选态不受影响（独立维度，拍板 #1）。
+ * Esc 优先级（2026-12-01）：① 筛选浮层 → ② 收起搜索（保留词）→ ③ 清词 → ④ 无动作。
+ * IME 组合中（e.isComposing）忽略。输入框与 document 双监听用 defaultPrevented 短路，
+ * 保证单次 Esc 只走一步（否则第一处收起后第二处会顺势清词，违背"保留词"语义）。
  */
 function handleSearchEscape(e: KeyboardEvent): void {
-  // 仅响应 Esc（2026-09-10 实机 BUG2 根因：此函数挂在输入框 keydown 上却缺按键
-  // 检查——打字的每个字母都触发清词收起。不夺焦时代按键不可达故潜伏，焦点模型
-  // 回切后引爆）。keyCode 27 兼容旧派发路径。
   if (e.key !== 'Escape' && e.keyCode !== 27) return;
   if (e.isComposing) return;
-
+  if (e.defaultPrevented) return; // 双监听去重：只执行一次
   if (typeof e.preventDefault === 'function') e.preventDefault();
-  collapseSearch();
+
+  if (filterPopoverOpen) { closeFilterPopover(); return; }
+  if (searchExpanded) { collapseSearch(); return; }
+  clearSearchQuery();
 }
 
 // 主窗口默认 focusable:false；点击输入框时按需开启焦点（原链路保留：
@@ -1039,7 +1488,7 @@ searchInput.addEventListener('input', () => {
   searchDebounceTimer = setTimeout(() => {
     searchDebounceTimer = null;
     const shown = filterHistory(fullHistory);
-    renderHistory(listEl, shown, renderHandlers, renderCtx);
+    renderActiveList(shown);
     updateStats();
   }, 150);
 });
@@ -1073,16 +1522,48 @@ document.addEventListener('keydown', (e) => {
 });
 
 // 搜索图标：pointerdown 阻止默认聚焦转移（避免输入框 blur 先行收起、click 再展开
-// 的竞态；取消 pointerdown 不影响 click 派发）；click 做 toggle——
-// 展开且持焦 = 收起（清词），否则展开/恢复主动搜索并聚焦。
+// 的竞态）；click 仍是聚焦入口（展开态内的小图标，等价于搜索框点击）。
 searchBtn.addEventListener('pointerdown', (e) => {
   e.preventDefault();
 });
-
 searchBtn.addEventListener('click', (e) => {
-  e.stopPropagation(); // 不冒泡（旧 header 外点击收起已移除，保留防联动）
-  openSearch(); // 常驻搜索：图标即聚焦入口（2026-10-30 UI v3）
+  e.stopPropagation();
+  openSearch();
 });
+
+// 折叠态 ⌕ 按钮（2026-12-01 B 方案）：点击原地展开搜索并聚焦
+if (searchToggleEl) {
+  searchToggleEl.addEventListener('pointerdown', (e) => e.preventDefault());
+  searchToggleEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openSearch();
+  });
+}
+// 展开态 ✕ 收起按钮：收起但保留词与过滤结果
+if (searchCollapseEl) {
+  searchCollapseEl.addEventListener('pointerdown', (e) => e.preventDefault());
+  searchCollapseEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    collapseSearch();
+  });
+}
+
+// 筛选触发器（2026-12-01 B 方案）：toggle 浮层；pointerdown 防默认聚焦转移（不夺焦）
+if (filterTriggerEl) {
+  filterTriggerEl.addEventListener('pointerdown', (e) => e.preventDefault());
+  filterTriggerEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setFilterPopover(!filterPopoverOpen);
+  });
+}
+// 点击浮层外关闭（capture 阶段，先于列表条目的点击处理器；浮层内点击不关）
+document.addEventListener('pointerdown', (e) => {
+  if (!filterPopoverOpen) return;
+  const target = e.target as Node | null;
+  if (filterPopoverEl && target && filterPopoverEl.contains(target)) return;
+  if (filterTriggerEl && target && filterTriggerEl.contains(target)) return;
+  closeFilterPopover();
+}, true);
 
 // 面板任意处按下 → 按需启用键盘焦点（2026-09-10 实机 BUG1「Ctrl+F 不响应」修复）：
 // 不夺焦架构下键盘事件只在面板持焦后可达，此前仅搜索框/图标两条路径启用——用户
@@ -1116,7 +1597,7 @@ tagFilterEl!.addEventListener('click', (e) => {
   const id = chip.dataset.tag || null;
   activeTagFilter = (id && activeTagFilter !== id) ? id : null;
   renderTagFilter();
-  renderHistory(listEl, filterHistory(fullHistory), renderHandlers, renderCtx);
+  renderActiveList(filterHistory(fullHistory));
   if (headerHoverUi) headerHoverUi.markListRebuilt(); // 列表重建后的帧内不做 FLIP（只瞬切）
   dockEffect.handleRendered(); // chip 重建后 dock 状态对齐
   updateStats();
@@ -1138,7 +1619,7 @@ document.addEventListener('visibilitychange', () => {
   activeTagFilter = null;
   renderTagFilter();
   if (had) {
-    renderHistory(listEl, filterHistory(fullHistory), renderHandlers, renderCtx);
+    renderActiveList(filterHistory(fullHistory));
     dockEffect.handleRendered(); // 筛选重置重建后 dock 状态对齐
     updateStats();
   }
@@ -1226,7 +1707,7 @@ pinBtn.addEventListener('click', togglePin);
 window.clipboardAPI.onHistoryUpdated((history) => {
   fullHistory = history;
   const shown = filterHistory(fullHistory);
-  renderHistory(listEl, shown, renderHandlers, renderCtx);
+  renderActiveList(shown);
   if (headerHoverUi) headerHoverUi.markListRebuilt(); // 列表重建后的帧内不做 FLIP（只瞬切）
   entryAnim.handleRendered(listEl as unknown as EntryListContainer); // 轮询 tick 新条目入场判定（600ms 轮询链路）
   dockEffect.handleRendered(); // dock 放大状态对齐（innerHTML 重建后）
@@ -1428,7 +1909,7 @@ if (window.clipboardAPI && typeof window.clipboardAPI.onWindowVisibility === 'fu
     activeTagFilter = null;
     renderTagFilter();
     if (had) {
-      renderHistory(listEl, filterHistory(fullHistory), renderHandlers, renderCtx);
+      renderActiveList(filterHistory(fullHistory));
       dockEffect.handleRendered();
     }
     entryAnim.playPending(listEl as unknown as EntryListContainer); // 贴边补播（双保险之一，与渲染 tick 兑底并存）
@@ -1533,7 +2014,7 @@ function closeWelcomeOverlay(persistent: boolean): void {
         btnText: '开始使用',
         persistent: true,
         textHtml: st.showAltPassTip
-          ? `复制任意内容（${APP_COPY_KEY}），它会自动出现在下方列表。<br>双击列表条目可粘贴回原窗口；悬停顶部可展开搜索。<br><b>新功能：按住 <kbd>${APP_ALT_KEY}</kbd> 时鼠标将穿透本面板，可直接点击下方的窗口；松开恢复。</b>`
+          ? `复制任意内容（${APP_COPY_KEY}），它会自动出现在下方列表。<br>双击列表条目可粘贴回原窗口；点 ⌕ 或按 Ctrl+F 搜索，点「筛选」按标签查找。<br><b>新功能：按住 <kbd>${APP_ALT_KEY}</kbd> 时鼠标将穿透本面板，可直接点击下方的窗口；松开恢复。</b>`
           : undefined,
       });
     } else if (st.showAltPassTip) {

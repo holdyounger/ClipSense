@@ -76,6 +76,17 @@ interface MonitorHistoryItem {
   /** 置顶标记（2026-11-11 FR3）：pinnedAt 为置顶时间戳（D4 排序用） */
   pinned?: boolean;
   pinnedAt?: number;
+  /** 待办数据（2026-12-01 剪贴板转 Todo）：复用条目字段，_persist 随主 JSON 落盘 */
+  todo?: {
+    title: string;
+    dueText: string;
+    dueLabel: string;
+    priority: 'low' | 'medium' | 'high';
+    tags: string[];
+    completed: boolean;
+    createdAt: number;
+    sourceLine?: number;
+  };
   count?: number;
   text?: string;
   preview?: string;
@@ -735,6 +746,40 @@ class ClipboardMonitor {
     this.history = r.items;
     this._persist();
     return { ok: true, pinned: r.pinned, count: r.count };
+  }
+
+  /**
+   * 写入待办（2026-12-01 剪贴板转 Todo D2）：仅收 id + 纯数据对象，不收路径。
+   * 沿用 togglePin 的 find + mutate + _persist 模式；重复调用覆盖既有 todo。
+   */
+  setItemTodo(id: string, todo: MonitorHistoryItem['todo']): { ok: boolean; error?: string } {
+    const item = this.history.find(h => h.id === id);
+    if (!item) return { ok: false, error: '未找到该条目' };
+    if (!todo || typeof todo !== 'object' || typeof todo.title !== 'string') {
+      return { ok: false, error: '待办数据非法' };
+    }
+    item.todo = todo;
+    this._persist();
+    return { ok: true };
+  }
+
+  /** 撤销转换：清除条目的 todo 字段（5 秒内可恢复，UX P1-9） */
+  removeItemTodo(id: string): { ok: boolean; error?: string } {
+    const item = this.history.find(h => h.id === id);
+    if (!item) return { ok: false, error: '未找到该条目' };
+    delete item.todo;
+    this._persist();
+    return { ok: true };
+  }
+
+  /** 待办完成态 toggle（2026-12-01） */
+  toggleTodoComplete(id: string): { ok: boolean; completed?: boolean; error?: string } {
+    const item = this.history.find(h => h.id === id);
+    if (!item) return { ok: false, error: '未找到该条目' };
+    if (!item.todo) return { ok: false, error: '该条目不是待办' };
+    item.todo.completed = !item.todo.completed;
+    this._persist();
+    return { ok: true, completed: item.todo.completed };
   }
 
   copyItemPath(id: string): { ok: boolean; error?: string } {

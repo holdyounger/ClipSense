@@ -4,7 +4,7 @@
      失焦即隐藏、Esc 关闭。整份托盘菜单从原生 Menu 迁到 HTML：沿用圆角阴影卡片观感；
      菜单项由主进程 _serializeTrayTemplate() 下发（含内嵌透明度滑块），
      可点项带 action id，点击经 tray-menu:action 回传主进程查表执行原 click 逻辑（零重写）。
-     2026-11-27 D 形态分段控件（小M 拍板，demo/tray-menu-ux-demos.html demoD 验收后实装）：
+     2026-11-27 D 形态分段控件（小M 拍板，archive/托盘菜单D形态-2026-11-30/原始demo/tray-menu-ux-demos.html demoD 验收后实装）：
      一二级交互改为分段控件切层 —— 卡片单列 flex column（内容区 view 在上、分段条 seg 钉底），
      段条 5 段（菜单/透明度/界面/桌宠/系统）+ 退出动作键（11-30 小M：点即退出，非导航层）；悬停 300ms 预览（previewKey，不锁定）、
      进入内容区升格锁定（previewKey→pinnedKey）、离开 250ms 回弹锁定层、点击直接锁定；
@@ -43,7 +43,7 @@
         由 270 收敛到 254，与 BrowserWindow 实际宽一致，消除 16px 偏差。 */
   html, body { background: transparent; overflow: hidden; }
   body {
-    margin: 0; padding: 8px;
+    margin: 0; padding: 6px;
     /* D 形态（2026-11-27）：单列布局 —— 窗口内只有一张卡片，无并排面板。
        width:auto（块级默认填满视口，2026-11-28 滚动条修复：max-content + 8px
        padding 曾使 body 270 > 视口 254，恒定 16px 隐性横向溢出）。
@@ -78,7 +78,7 @@
     border-radius: var(--radius);
     /* 去掉投影：透明无边框浮窗下 box-shadow 被窗口边界裁切，
        只剩卡片外侧一圈半透明暗边（看起来像糊了一层框）。 */
-    padding: 6px;
+    padding: 5px;
     /* ① 分段控件钉底（D 形态）：卡片 flex column，内容区 view 在上（order:1）、
        分段条 seg 在下（order:2）；窗口底边锚定托盘不变 → 段条屏幕位置恒定。
        卡片宽度按 demoD 口径 254px（5 段 icon+label 纵排不折行）。 */
@@ -115,8 +115,8 @@
     /* 11-28 截图实证：固定 5 列 grid 挤到换行；改 auto-fit 自适应段数。
        11-30 小M「退出段不搞笑」：退出不再占导航段位，改为段条末端的直接动作键
        （菜单/透明度/界面/桌宠/系统 5 段 + 退出键）；auto-fit 保留供未来加段自适应。 */
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(38px, 1fr)); gap: 3px;
-    padding: 4px 2px 2px; margin-top: 4px;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(30px, 1fr)); gap: 2px;
+    padding: 3px 1px 2px; margin-top: 3px;
     border-top: 1px solid var(--line);
     overflow-x: auto; overflow-y: hidden;
   }
@@ -124,8 +124,8 @@
   .tm-seg button {
     /* ⑦ icon+label 纵排 10px：段位标签小字，图标 14px 跟组图标同集；
        min-width 防挤压（6 段均分 254px 卡宽 ≈38px/段，44px 下限触发横向滚而不是压碎） */
-    display: flex; flex-direction: column; align-items: center; gap: 3px;
-    min-width: 38px; padding: 6px 0 5px; border: none; background: none; border-radius: 8px;
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
+    min-width: 30px; padding: 5px 0 4px; border: none; background: none; border-radius: 7px;
     font-size: 10px; color: var(--sub); cursor: pointer; transition: all .13s ease;
   }
   .tm-seg button svg { width: 14px; height: 14px; }
@@ -138,7 +138,7 @@
      点一下直达 action，不做「切到退出层 → 再点退出行」两步。6 键并列时 38px 下限
      会触发横向滚动把退出键藏到视口外，故 has-exit 时降到 32px/min-width:0，
      254px 卡宽下每键约 36px，仍满足 14px 图标 + 10px 文字的可点区。 */
-  .tm-seg.has-exit { grid-template-columns: repeat(auto-fit, minmax(32px, 1fr)); }
+  .tm-seg.has-exit { grid-template-columns: repeat(auto-fit, minmax(26px, 1fr)); }
   .tm-seg.has-exit button { min-width: 0; }
   .tm-seg button.tm-exit { position: relative; }
   .tm-seg button.tm-exit::before {
@@ -163,8 +163,8 @@
   .tm-seg .g-ico svg, .item .g-ico svg { width: 14px; height: 14px; }
 
   .item {
-    display: flex; align-items: center; gap: 8px;
-    min-height: 32px; padding: 4px 8px; border-radius: 7px;
+    display: flex; align-items: center; gap: 6px;
+    min-height: 32px; padding: 4px 6px; border-radius: 7px;
     font-size: 12.5px; cursor: pointer; transition: background .12s ease;
     white-space: nowrap;
   }
@@ -288,7 +288,7 @@
   .panel-fold[data-fold="theme"] > .theme-box > .s-head { display: none; }
 
   /* 主题色选择器（2026-11-19）：预定义色板 + RGB 输入 + 原生取色器 */
-  .theme-box { padding: 8px 7px 10px; display: flex; flex-direction: column; }
+  .theme-box { padding: 7px 5px 8px; display: flex; flex-direction: column; }
   .theme-hex { font-variant-numeric: tabular-nums; margin-left: 8px; }
   .theme-preview { display: grid; grid-template-columns: 30px 30px minmax(0, 1fr); align-items: center; gap: 7px; margin: 2px 0 9px; }
   .theme-swatch {
@@ -301,9 +301,9 @@
     background: none; cursor: pointer;
   }
   .theme-tip { min-width: 0; font-size: 10.5px; line-height: 1.35; color: var(--sub); }
-  .theme-swatches { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+  .theme-swatches { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
   .swatch {
-    width: 22px; height: 22px; justify-self: center; padding: 0; border-radius: 6px;
+    width: 20px; height: 20px; justify-self: center; padding: 0; border-radius: 5px;
     border: 2px solid transparent; cursor: pointer; transition: transform .12s ease;
   }
   .swatch:hover { transform: scale(1.12); }
@@ -311,7 +311,7 @@
   .rgb-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: center; gap: 5px; }
   .rgb-row label { display: flex; align-items: center; justify-content: space-between; gap: 3px; min-width: 0; font-size: 10.5px; color: var(--sub); }
   .rgb-row input[type=number] {
-    width: 39px; height: 24px; padding: 2px 2px; text-align: center;
+    width: 30px; height: 24px; padding: 2px 1px; text-align: center;
     border: 1px solid #d8d8dc; border-radius: 5px; font-size: 11px;
     font-variant-numeric: tabular-nums;
   }
@@ -678,6 +678,13 @@
     const groups = [];
     GROUPS.forEach(function (g) {
       if (!buckets[g.key].length) return;
+      // 2026-12-01「菜单与系统合并」：系统项本就是低频杂项（检查更新/关于/清空历史/
+      // 调试模式），单占一个段位既挤窄段条又让菜单层只剩两项空荡。改为并入菜单层
+      // front，段条从 6 键降到 5 键更宽松；GROUPS 保留 system 定义供归类匹配。
+      if (g.key === 'system') {
+        buckets[g.key].forEach(function (n) { front.push(n); });
+        return;
+      }
       groups.push({ type: 'group', key: g.key, label: g.label,
                     icon: g.icon, children: buckets[g.key] });
     });
@@ -765,9 +772,10 @@
       // 与主进程 _resizeTrayPopup 的 clamp 对齐（2026-11-30 闪烁修复）：
       // 渲染层若发出超出主进程上限的高度，主进程 clamp → 视口变 → 重排 → 补测再发
       // 另一个高度 → 窗口二次调整。在此提前夹到同一区间，保证「发多少 = 窗口多高」，
-      // 一次到位。区间与 index.ts 保持同步：宽 240-560 / 高 160-660。
+      // 一次到位。区间与 index.ts 保持同步：宽 210-560 / 高 160-660。
+      // 2026-12-01 收窄：下限 240→210（卡片视觉目标 220px，留 10px 弹性）。
       const hClamped = Math.max(160, Math.min(660, h));
-      const wClamped = Math.max(240, Math.min(560, w));
+      const wClamped = Math.max(210, Math.min(560, w));
       // 去抖仅在可见态生效（render 重置哨兵 -1 = 隐藏态首发强制直发）：
       // 隐藏态下吞掉 resize = 主进程隐藏态分支不执行 = 第二次永不弹出。
       const force = lastSent.w === -1;
@@ -1909,7 +1917,9 @@
           }
         }
         ipcRenderer.send('tray-menu:action', node.action, checkedArg);
-        requestClose();
+        // 调试开关勾选后保持菜单打开（2026-12-01）：便于连续勾选主面板/桌宠/托盘菜单
+        // 三个 DevTools 项，不必每勾一个就右键重开菜单。其余项维持点完即关。
+        if (!node.keepOpen) requestClose();
       });
     }
     return row;

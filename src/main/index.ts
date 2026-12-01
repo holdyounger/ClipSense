@@ -442,9 +442,14 @@ class ClipboardSpikeApp {
   _orphanNudgeAt: number = 0; // orphan-up nudge 冷却锚（2026-11-05：菜单会话连环触发限频）
   _petStageCreatedOnce: boolean = false; // 舞台是否曾创建（区分启动首次 vs 运行期切 pet，2026-11-04 Bug1）
   statsStore: InstanceType<typeof StatsModule.StatsStore> | null = null; // 统计与等级模块（2026-11-05 spec）
-  _petDebugMode: boolean = false; // 桌宠调试模式（DevTools 开关，config 持久化）
-  /** 托盘菜单调试模式（2026-11-30 小M）：独立于 _petDebugMode —— 后者已被主面板/
-   *  桌宠两个调试项共用（勾一个另一个跟着变），第三个不再挂上去。config 键 trayMenuDebugMode。 */
+  /** 主面板 DevTools 调试开关（2026-12-01 拆分）：独立 config 键 mainPanelDebugMode，
+   *  不再与桌宠共用（旧实现共用一个 _petDebugMode，勾一个另一个跟着变）。
+   *  start:dev 下勾选即启动时自动弹，取消即关；勾选后托盘菜单保持打开。 */
+  _mainPanelDebugMode: boolean = false;
+  /** 桌宠 DevTools 调试开关（2026-12-01 起只管桌宠，config 键 petDebugMode）。 */
+  _petDebugMode: boolean = false;
+  /** 托盘菜单调试模式（2026-11-30 小M）：独立 config 键 trayMenuDebugMode。
+   *  2026-12-01 起恢复跨重启：窗口懒创建，加载完成后按勾选态自动弹 DevTools。 */
   _trayMenuDebugMode: boolean = false;
   /** 点击桌宠是否同时唤出主面板（2026-11-13 动作/窗口解耦开关）。
    *  缺省 false：单击桌宠只播反应动作，不弹主面板窗口。显式入口（Alt+V / 托盘 /
@@ -530,6 +535,14 @@ class ClipboardSpikeApp {
     });
 
     this.mainWindow!.loadFile(path.join(__dirname, '../renderer/index.html'));
+    // 主面板 DevTools 启动自动弹（2026-12-01 三状态拆分）：仅 start:dev + config.mainPanelDebugMode=true。
+    // 与桌宠 did-finish-load 同口径（_debugAllowed 双门槛）；独立于 petDebugMode，勾哪个弹哪个。
+    this.mainWindow!.webContents.on('did-finish-load', () => {
+      if (!this._debugAllowed() || !this._mainPanelDebugMode) return;
+      const mw = this.mainWindow;
+      if (!mw || mw.isDestroyed()) return;
+      try { mw.webContents.openDevTools({ mode: 'detach' }); _modDiag('[MainPanel] DevTools opened (config)'); } catch (_) { }
+    });
     // macOS：跨 Space 常驻 + 浮动层级置顶（全屏应用之上仍可唤出；不占 Dock/Cmd+Tab）
     if (process.platform === 'darwin') {
       this.mainWindow!.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -589,12 +602,12 @@ class ClipboardSpikeApp {
 #bar.right { left:auto; right:4px; }
 #bar.left { right:auto; left:4px; }
 #bar.hover { opacity:1; background:rgba(255,255,255,.9); transform:translateX(-2px); box-shadow:0 2px 8px rgba(0,0,0,.16), inset 0 0 0 .5px rgba(255,255,255,.8); }
-#bar.hover::after { color:rgba(94,92,230,.9); transform:translateX(-1px); }
-@keyframes clipSenseBarPulse { 0% { opacity:.18; } 16% { opacity:1; background:rgba(255,255,255,.9); box-shadow:0 0 0 2px rgba(94,92,230,.35), 0 2px 10px rgba(94,92,230,.25); } 50% { opacity:.9; box-shadow:0 0 0 1.5px rgba(94,92,230,.22), 0 2px 8px rgba(94,92,230,.15); } 100% { opacity:.18; } }
+#bar.hover::after { color:color-mix(in srgb, var(--accent,#6c5ce7) 90%, transparent); transform:translateX(-1px); }
+@keyframes clipSenseBarPulse { 0% { opacity:.18; } 16% { opacity:1; background:rgba(255,255,255,.9); box-shadow:0 0 0 2px color-mix(in srgb, var(--accent,#6c5ce7) 35%, transparent), 0 2px 10px color-mix(in srgb, var(--accent,#6c5ce7) 25%, transparent); } 50% { opacity:.9; box-shadow:0 0 0 1.5px color-mix(in srgb, var(--accent,#6c5ce7) 22%, transparent), 0 2px 8px color-mix(in srgb, var(--accent,#6c5ce7) 15%, transparent); } 100% { opacity:.18; } }
 #bar.pulse { animation:clipSenseBarPulse 1.1s ease; }
-@keyframes clipSenseChevPulse { 0%,100% { transform:translateX(0); color:rgba(60,60,67,.45); } 16% { transform:translateX(-4px); color:rgba(94,92,230,.95); } 50% { transform:translateX(-1px); color:rgba(94,92,230,.7); } }
+@keyframes clipSenseChevPulse { 0%,100% { transform:translateX(0); color:rgba(60,60,67,.45); } 16% { transform:translateX(-4px); color:color-mix(in srgb, var(--accent,#6c5ce7) 95%, transparent); } 50% { transform:translateX(-1px); color:color-mix(in srgb, var(--accent,#6c5ce7) 70%, transparent); } }
 #bar.pulse::after { animation:clipSenseChevPulse 1.1s ease; }`
-      : `#bar { position:fixed; top:0; bottom:0; left:0; width:6px; background:linear-gradient(180deg,#a29bfe,#6c5ce7); border-radius:0 6px 6px 0; box-shadow:0 0 8px rgba(108,92,231,.8); }
+      : `#bar { position:fixed; top:0; bottom:0; left:0; width:6px; background:linear-gradient(180deg,var(--accent-hover,#a29bfe),var(--accent,#6c5ce7)); border-radius:0 6px 6px 0; box-shadow:0 0 8px color-mix(in srgb, var(--accent,#6c5ce7) 80%, transparent); }
 #bar.right { left:auto; right:0; border-radius:6px 0 0 6px; transform-origin:right center; }
 #bar.left { left:0; border-radius:0 6px 6px 0; transform-origin:left center; }`;
     const barScriptOverride = isMacBar
@@ -636,7 +649,7 @@ window.__clipSenseBarHover = function (on) {
         #bead {
           position:fixed; top:50%; margin-top:-2px;
           width:4px; height:4px; border-radius:50%; pointer-events:none;
-          background:radial-gradient(circle, rgba(255,255,255,.95), rgba(162,155,254,.55) 45%, transparent 72%);
+          background:radial-gradient(circle, rgba(255,255,255,.95), color-mix(in srgb, var(--accent-hover,#a29bfe) 55%, transparent) 45%, transparent 72%);
           opacity:0;
         }
       </style></head><body><div id="cavity"></div><div id="bead"></div><div id="bar"></div>
@@ -798,17 +811,16 @@ window.__clipSenseBarHover = function (on) {
         })),
       },
       {
-        // 调试模式（2026-11-05 小M「调试模式不生效」修复）：petStage DevTools 手动开关——
-        // dev 模式自动开（did-finish-load 路径），打包版/生产模式下经此开关排查桌宠渲染问题
-        // 2026-11-16 小M：调试入口仅限 start:dev（NODE_ENV=development 且未打包）
-        // npm start（未打包但无 NODE_ENV）不展示；旧口径 !app.isPackaged 会误放行 start
+        // 调试模式（2026-12-01 三状态拆分）：主面板 DevTools 独立开关——
+        // 此前与桌宠共用 _petDebugMode（勾一个另一个跟着变），现各自独立字段/配置键。
+        // start:dev 下勾选即启动自动弹（见 createWindow），打包版/生产模式不展示。
         label: '调试模式（主面板 DevTools）',
         visible: this._debugAllowed(),
         type: 'checkbox',
-        checked: this._petDebugMode,
+        checked: this._mainPanelDebugMode,
         click: (menuItem: { checked: boolean }) => {
-          this._petDebugMode = menuItem.checked;
-          try { this.storage._writeConfig({ petDebugMode: menuItem.checked }); } catch (_) { }
+          this._mainPanelDebugMode = menuItem.checked;
+          try { this.storage._writeConfig({ mainPanelDebugMode: menuItem.checked }); } catch (_) { }
           const mw = this.mainWindow;
           if (mw && !mw.isDestroyed()) {
             if (menuItem.checked) {
@@ -823,7 +835,8 @@ window.__clipSenseBarHover = function (on) {
         },
       },
       {
-        // 2026-11-16 小M：桌宠 DevTools 双门槛——start:dev 且 pet 模式（无桌宠时该入口无意义）
+        // 桌宠 DevTools 双门槛（2026-12-01 拆分后只管桌宠）：start:dev 且 pet 模式
+        // （无桌宠时该入口无意义）。config 键 petDebugMode 只影响桌宠舞台自动弹。
         label: '调试模式（桌宠 DevTools）',
         visible: this._debugAllowed() && this._petTrayItemsVisible(),
         type: 'checkbox',
@@ -947,6 +960,19 @@ window.__clipSenseBarHover = function (on) {
     return !!(dt && !dt.isDestroyed());
   }
 
+  /** 三处调试 DevTools 任一存活（2026-12-01）：勾选后 Detach 的 DevTools 抢焦点，
+   *  blur 若照常 hide 会把刚勾选的菜单收起，无法连续勾三个。任一个开着就保持菜单可见。
+   *  同样用 devToolsWebContents 存活判定，不复用不可靠的 capturePage。 */
+  _anyDebugDevToolsOpen(): boolean {
+    const wins = [this.mainWindow, this.petStage, this.trayMenuWindow];
+    for (const w of wins) {
+      if (!w || w.isDestroyed()) continue;
+      const dt = (w.webContents as unknown as { devToolsWebContents?: { isDestroyed(): boolean } }).devToolsWebContents;
+      if (dt && !dt.isDestroyed()) return true;
+    }
+    return false;
+  }
+
   /** 托盘桌宠专属项可见性（2026-11-16 小M）：仅 pet 模式；edge/hidden 收敛掉。 */
   _petTrayItemsVisible(): boolean {
     return shouldShowPetTrayItems(this._getHideMode());
@@ -997,6 +1023,9 @@ window.__clipSenseBarHover = function (on) {
           checked: !!(it && it.checked),
           hasSubmenu: !!(it && Array.isArray(it.submenu) && it.submenu.length > 0),
         };
+        // 调试开关（2026-12-01）：点击后保持托盘菜单打开，便于连续勾选多个 DevTools 项。
+        // 渲染层据此跳过 requestClose；主进程 blur 让位由 _anyDebugDevToolsOpen() 兜底。
+        if (it && typeof it.label === 'string' && it.label.indexOf('调试模式（') === 0) node.keepOpen = true;
         if (it && typeof it.click === 'function') {
           const id = 'act_' + (seq++);
           this._trayActions[id] = it.click;
@@ -1068,7 +1097,9 @@ window.__clipSenseBarHover = function (on) {
   _showTrayMenu(): void {
     if (!this.trayMenuWindow || this.trayMenuWindow.isDestroyed()) {
       const win = new BrowserWindow({
-        width: 320,
+        // 2026-12-01 收窄：320→220（内容固有宽已收紧，段条 5 键 + 6 列色板适配 220）。
+        // 实际宽度由渲染层 measure 回传（card width:100% 填满视口），故此初始值即稳态宽度。
+        width: 220,
         height: 440,
         frame: false,
         transparent: true,
@@ -1089,16 +1120,26 @@ window.__clipSenseBarHover = function (on) {
         },
       });
       win.loadFile(path.join(__dirname, '../renderer/tray-menu.html'));
+      // 托盘菜单 DevTools 自动弹（2026-12-01 三状态拆分恢复跨重启）：窗口懒创建，
+      // 首次加载完成后若 config.trayMenuDebugMode=true 且 start:dev 则打开。
+      // 首个 blur 让位判定 _trayMenuDevToolsOpen() 天然生效——DevTools 存活即不 hide。
+      win.webContents.on('did-finish-load', () => {
+        if (!this._debugAllowed() || !this._trayMenuDebugMode) return;
+        if (win.isDestroyed()) return;
+        try { win.webContents.openDevTools({ mode: 'detach' }); _modDiag('[TrayMenu] DevTools opened (config)'); } catch (_) { }
+      });
       // blur 隐藏时重置穿透（渲染层可能停在 ignore=true；残留会让下次弹窗整体点不动）
       // 21:36 修复：合并重复注册的两个 blur 监听（一个带穿透重置一个裸 hide），
       // 重复注册虽不致错但属脏代码；保留带重置的这一个。
-      // 11-30 调试模式让位：托盘菜单 DevTools 打开时，焦点会移到 DevTools 窗口 →
-      // 触发 blur；若照常 hide，用户一点 DevTools 菜单就消失，开关失去意义。
-      // 判定走 _trayMenuDevToolsOpen()（DevTools 实际存活），非布尔勾选态。
+      // 11-30 调试模式让位：任一 DevTools 打开时，焦点会移到 Detach 窗口 →
+      // 触发 blur；若照常 hide，用户一勾调试项菜单就消失，无法连续勾选。
+      // 2026-12-01 三状态拆分：判定改为 _anyDebugDevToolsOpen()（主面板/桌宠/托盘
+      // 任一 DevTools 存活），旧口径只看托盘自己的 DevTools，勾主面板/桌宠仍会被收起。
+      // 一律走 DevTools 实际存活判定，非布尔勾选态。
       win.on('blur', () => {
         if (win.isDestroyed()) return;
         try { win.setIgnoreMouseEvents(false, { forward: true }); } catch (_) { }
-        if (this._trayMenuDevToolsOpen()) return; // DevTools 打开中：保持菜单可见
+        if (this._anyDebugDevToolsOpen()) return; // 任一调试 DevTools 存活：保持菜单可见
         win.hide();
       });
       // DevTools 被直接关窗（非经托盘开关）：开关复位 + 收起菜单。此时焦点多在已关闭的
@@ -1233,7 +1274,7 @@ window.__clipSenseBarHover = function (on) {
     const win = this.trayMenuWindow;
     if (!win || win.isDestroyed()) return;
     if (typeof w !== 'number' || !Number.isFinite(w) || typeof h !== 'number' || !Number.isFinite(h)) return;
-    const width = Math.max(240, Math.min(560, Math.round(w)));
+    const width = Math.max(210, Math.min(560, Math.round(w)));
     const b = win.getBounds();
     if (!win.isVisible()) {
       // 首次弹出 / 重新弹出（隐藏态）：物理尺寸一次定死为最大层高，底边锚定托盘。
@@ -2739,6 +2780,12 @@ window.__clipSenseBarHover = function (on) {
     // 置顶 toggle（2026-11-11 FR1/FR5）：monitor.togglePin 收敛于 pin-utils 纯函数
     ipcMain.handle('toggle-pin', (event, id: string) => this.monitor.togglePin(id));
 
+    // 剪贴板转 Todo（2026-12-01 D2）：三条 handler 只收 id + 纯数据，不收路径、零出网
+    ipcMain.handle('set-item-todo', (event, id: string, todo: unknown) =>
+      this.monitor.setItemTodo(id, todo as { title: string; dueText: string; dueLabel: string; priority: 'low' | 'medium' | 'high'; tags: string[]; completed: boolean; createdAt: number; sourceLine?: number }));
+    ipcMain.handle('remove-item-todo', (event, id: string) => this.monitor.removeItemTodo(id));
+    ipcMain.handle('toggle-todo-complete', (event, id: string) => this.monitor.toggleTodoComplete(id));
+
     // ==================== 图片放大与文件预览（2026-11-30，方案 §4） ====================
     // 安全模型（红线 2）：两个 handler 均只收条目 id（对齐 copy-item id-only 模式），
     // 主进程自查 history 取数据——渲染层永不传路径。
@@ -3837,16 +3884,19 @@ window.__clipSenseBarHover = function (on) {
       // 缺省「不弹」：只有配置里显式 true 才恢复点击唤出面板，避免历史配置缺键时
       // 又退回「点一下就弹主面板 + 桌宠被遮半截」的旧行为。
       this._petClickSummon = cfg.petClickSummon === true;
+      // 三处调试开关各自独立恢复（2026-12-01 拆分）：start:dev 下谁勾选谁在窗口就绪后自动弹 DevTools，
+      // 勾选态与实际弹出一一对应。非 start:dev 由 _debugAllowed() 二次拦截，不会弹。
+      this._mainPanelDebugMode = cfg.mainPanelDebugMode === true;
       this._petDebugMode = cfg.petDebugMode === true;
-      // 托盘菜单调试模式不跨重启恢复：窗口是懒创建的，上次勾选≠本次 DevTools 已开；
-      // 且 blur 让位判定走「DevTools 实际是否打开」(_trayMenuDevToolsOpen)，布尔开关
-      // 只反映勾选态。若在此恢复为 true 会出现「显示已勾选但 DevTools 没开」的脱节。
-      this._trayMenuDebugMode = false;
+      this._trayMenuDebugMode = cfg.trayMenuDebugMode === true;
     } catch (_) { /* 读配置失败保持缺省值 */ }
-    // 启动审计：把两个窗口弹出相关开关的落地值写进诊断日志，避免「改了但没生效」
+    // 启动审计：把窗口弹出相关开关的落地值写进诊断日志，避免「改了但没生效」
     // 只能靠肉眼猜（2026-11-13 复现：config 缺键 + 缺省 true 导致开关形同虚设）。
     _modDiag('[Pet] init flags: petClickSummon=' + this._petClickSummon
-      + ' petDebugMode=' + this._petDebugMode + ' petScale=' + this._petScale);
+      + ' mainPanelDebugMode=' + this._mainPanelDebugMode
+      + ' petDebugMode=' + this._petDebugMode
+      + ' trayMenuDebugMode=' + this._trayMenuDebugMode
+      + ' petScale=' + this._petScale);
     this._applyHideMode();
 
     // 异常快照接线（2026-10-11）：渲染进程/子进程异常落盘；原生崩溃的 .dmp 由 Crashpad 接管

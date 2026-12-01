@@ -1980,6 +1980,13 @@ body.mod-pass .hint {
   left: 50%;
   bottom: 18px;
   transform: translateX(-50%);
+  /* 2026-12-01 复制按钮竖排修复：绝对定位 + left:50% 且 width:auto 时，
+     shrink-to-fit 只用「锚点到右边界」的半屏宽度（340px 窗口≈170px），
+     flex 子项被压到最小内容宽，「📋 复制」在空格处折行成两行。
+     显式 max-content 让工具条按内容取宽，再用 max-width 留边距封顶。 */
+  width: max-content;
+  max-width: calc(100% - 24px);
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1997,6 +2004,9 @@ body.mod-pass .hint {
   padding: 4px 8px;
   border-radius: 6px;
   cursor: pointer;
+  /* 按钮文字（含 emoji + 中文）永不在空格处折行；也不参与 flex 压缩 */
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 .lightbox-btn:hover {
   background: rgba(255, 255, 255, 0.12);
@@ -2009,6 +2019,11 @@ body.mod-pass .hint {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  /* 极窄窗口下只允许徽标省略，保护左右按钮的单行布局 */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 /* actions 区 ⤢ 放大 / 👁 预览按钮（2026-11-30 新增）：
    2026-11-30 修复白底残留——此前这两个类未并入上方统一 ghost 按钮组，
@@ -2103,4 +2118,744 @@ body.mod-pass .hint {
 }
 .preview--image.image-lightbox-link:hover img {
   filter: brightness(1.08);
+}
+
+/* ==================== 剪贴板转 Todo（2026-12-01，视觉对齐 demo V2.2） ====================
+   配色沿用真实主题变量（换肤跟随），形态对齐 demo/clipboard-to-todo-demo-v2.html：
+   下划线 tab / 药丸徽标 / 方形勾选框 / 卡片式待办行 / 渐变确认卡片 / 紫边 toast。 */
+:root {
+  --todo-amber: #f0b429;       /* demo --amber：日期高亮 */
+  --todo-blue: #9fb8f3;        /* demo --blue：中优先级 */
+  --todo-dim: #6f6b86;         /* demo --dim：次级文字 */
+  --todo-line: rgba(255, 255, 255, 0.09); /* demo --line */
+}
+
+/* ---------- 视图切换（2026-12-01）：单按钮胶囊 + 动态状态点 + 左右滑动转场 ---------- */
+.view-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  height: 27px;
+  padding: 0 11px;
+  border-radius: 20px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  background: linear-gradient(135deg,
+    color-mix(in srgb, var(--accent) 34%, transparent),
+    color-mix(in srgb, var(--accent-hover) 26%, transparent));
+  color: #fff;
+  font: inherit;
+  font-size: 11.5px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  user-select: none;
+  transition: transform 0.35s cubic-bezier(0.34, 1.5, 0.64, 1), box-shadow 0.25s ease;
+}
+.view-switch:hover { box-shadow: 0 2px 12px color-mix(in srgb, var(--accent) 35%, transparent), inset 0 1px 0 rgba(255,255,255,.16); }
+.view-switch:active { transform: scale(0.94); }
+.view-switch.tapped { animation: view-switch-pop 0.4s cubic-bezier(0.34, 1.5, 0.64, 1); }
+@keyframes view-switch-pop { 0% { transform: scale(1); } 45% { transform: scale(1.08); } 100% { transform: scale(1); } }
+.view-switch-label { white-space: nowrap; font-weight: 600; }
+/* 状态点：数量由 VIEWS 配置动态生成；白色指示块滑到当前点 */
+.view-dots { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 12px; }
+.view-dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: rgba(255,255,255,0.3); cursor: pointer;
+  transition: background 0.25s ease;
+}
+.view-dot.on { background: rgba(255,255,255,0.6); }
+.view-dot-ink {
+  position: absolute; top: 50%; left: 0; margin-top: -4px;
+  width: 8px; height: 8px; border-radius: 50%; background: #fff;
+  box-shadow: 0 0 6px rgba(255,255,255,0.7); pointer-events: none;
+  transition: transform 0.36s cubic-bezier(0.34, 1.35, 0.64, 1);
+}
+/* 左右滑动转场：旧内容 ghost 覆盖层滑出，露出下面从反方向滑入的新内容；只动 transform / opacity */
+#list { position: relative; } /* ghost 的定位上下文：absolute inset:0 覆盖当前可见列表 */
+.list.view-enter-right > :not(.view-ghost) { animation: view-ghost-in-right 0.38s cubic-bezier(0.22, 0.8, 0.28, 1) both; }
+.list.view-enter-left > :not(.view-ghost) { animation: view-ghost-in-left 0.38s cubic-bezier(0.22, 0.8, 0.28, 1) both; }
+@keyframes view-ghost-in-right { from { transform: translateX(38%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+@keyframes view-ghost-in-left  { from { transform: translateX(-38%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+.view-ghost {
+  position: absolute; inset: 0; z-index: 3;
+  pointer-events: none; overflow: hidden;
+}
+.view-ghost.out-left  { animation: view-slide-out-left 0.34s cubic-bezier(0.4, 0, 0.2, 1) forwards; }
+.view-ghost.out-right { animation: view-slide-out-right 0.34s cubic-bezier(0.4, 0, 0.2, 1) forwards; }
+@keyframes view-slide-out-left  { from { transform: translateX(0); opacity: 1; } to { transform: translateX(-38%); opacity: 0; } }
+@keyframes view-slide-out-right { from { transform: translateX(0); opacity: 1; } to { transform: translateX(38%); opacity: 0; } }
+/* 系统减弱动效：滑动与弹跳全部关闭，状态切换仍然即时生效 */
+@media (prefers-reduced-motion: reduce) {
+  .view-switch, .view-switch.tapped, .view-dot, .view-dot-ink,
+  .list.view-enter-right > :not(.view-ghost), .list.view-enter-left > :not(.view-ghost),
+  .view-ghost.out-left, .view-ghost.out-right {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+.todo-tab-count {
+  font-size: 10px;
+  color: #fff;
+  background: var(--accent);
+  border-radius: 20px;
+  padding: 1px 6px;
+  font-variant-numeric: tabular-nums;
+}
+.todo-tab-count.zero { background: rgba(255, 255, 255, 0.1); color: var(--todo-dim); }
+
+/* ---------- 自动识别徽标（demo .auto-badge）：药丸形 ---------- */
+.auto-todo-badge {
+  margin-left: auto;
+  font: inherit;
+  font-size: 10.5px;
+  color: #cfc7ff;
+  border: 1px solid rgba(162, 155, 254, 0.4);
+  background: rgba(108, 92, 231, 0.18);
+  border-radius: 20px;
+  padding: 3px 9px;
+  min-height: 20px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.auto-todo-badge:hover { background: rgba(108, 92, 231, 0.4); color: #fff; }
+.auto-todo-badge.ignored {
+  color: var(--todo-dim);
+  background: none;
+  border-color: transparent;
+  padding-left: 0;
+}
+.auto-todo-badge.ignored:hover {
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--todo-line);
+  padding-left: 7px;
+}
+
+/* ---------- 询问条（demo .auto-hint）：紫底 + 主色实心「添加」 ---------- */
+.auto-todo-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+  margin: 8px 11px 2px;
+  background: rgba(108, 92, 231, 0.18);
+  border: 1px solid rgba(162, 155, 254, 0.42);
+  border-radius: 7px;
+  padding: 7px 10px;
+  animation: todo-hint-in 0.08s ease;
+}
+@keyframes todo-hint-in { from { opacity: 0; } to { opacity: 1; } }
+.auto-todo-hint > span { flex: 1 1 auto; min-width: 0; }
+.auto-hint-add {
+  margin-left: auto;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  color: #fff;
+  background: var(--accent);
+  border: 0;
+  border-radius: 5px;
+  padding: 5px 11px;
+  min-height: 24px;
+  flex: 0 0 auto;
+}
+.auto-hint-add:hover { background: #7a6bf0; }
+.auto-hint-ignore {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  min-width: 22px;
+  min-height: 22px;
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+  cursor: pointer;
+  flex: 0 0 auto;
+  border-radius: 4px;
+}
+.auto-hint-ignore:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+
+/* ---------- 待办态条目 + 方形勾选框（demo .check） ---------- */
+.item--todo { border-color: rgba(108, 92, 231, 0.42); background: rgba(108, 92, 231, 0.085); }
+.item--todo-done .preview { text-decoration: line-through; opacity: 0.5; }
+.todo-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 20px;
+  min-height: 20px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1.5px solid var(--todo-dim);
+  background: rgba(0, 0, 0, 0.2);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11.5px;
+  color: transparent;
+  padding: 0;
+  transition: all 0.15s ease;
+}
+.todo-check:hover { border-color: var(--accent-hover); }
+.todo-check.done { background: var(--accent); border-color: var(--accent); color: #fff; }
+.todo-state-chip {
+  font-size: 10.5px;
+  color: #cfc7ff;
+  border: 1px solid rgba(162, 155, 254, 0.4);
+  background: rgba(108, 92, 231, 0.2);
+  border-radius: 20px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+.todo-state-chip.done { color: var(--todo-dim); background: rgba(255, 255, 255, 0.05); border-color: var(--todo-line); }
+
+/* ---------- 待办 tab：卡片式待办行（demo .todo-row） ---------- */
+.todo-group-head {
+  font-size: 10.5px;
+  color: var(--todo-dim);
+  letter-spacing: 0.6px;
+  padding: 11px 4px 5px;
+}
+.todo-row {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--todo-line);
+  border-radius: 9px;
+  padding: 9px 10px;
+  margin: 6px 2px;
+}
+.todo-row.done .todo-row-title { text-decoration: line-through; opacity: 0.55; }
+.todo-row.highlight { animation: todo-flash 1.2s ease; }
+@keyframes todo-flash { 0%, 100% { box-shadow: none; } 20%, 60% { box-shadow: 0 0 0 2px var(--accent-hover); } }
+.todo-row-body { flex: 1 1 auto; min-width: 0; }
+.todo-row-title { font-size: 12.5px; line-height: 1.5; word-break: break-word; color: var(--text); }
+.todo-row-meta { font-size: 10.5px; color: var(--todo-amber); margin-top: 4px; }
+.todo-row-undo {
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  color: var(--accent-hover);
+  background: none;
+  border: 0;
+  padding: 2px 4px;
+  min-height: 20px;
+  flex: 0 0 auto;
+}
+.todo-row-undo:hover { text-decoration: underline; }
+
+/* ---------- 确认卡片 overlay（demo .overlay / .confirm） ---------- */
+/* 特异性 (1,2,0) 压过上方 `#app > :not(...)` 的 (1,1,0)，避免弹层被列表条目盖住 */
+#app > .todo-confirm-overlay.todo-confirm-overlay { z-index: 200; }
+.todo-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 5, 12, 0.62);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+  padding: 20px;
+  animation: todo-fade 0.15s ease;
+}
+.todo-confirm-overlay[hidden] { display: none; }
+@keyframes todo-fade { from { opacity: 0; } to { opacity: 1; } }
+.todo-confirm-card {
+  width: 100%;
+  max-width: 470px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  background: linear-gradient(180deg, #242034, #191725);
+  border: 1px solid rgba(162, 155, 254, 0.34);
+  border-radius: 16px;
+  padding: 18px 19px 16px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(108, 92, 231, 0.16);
+}
+.todo-confirm-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.todo-confirm-head h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+.todo-confirm-close {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 5px;
+}
+.todo-confirm-close:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+.todo-confirm-body { padding: 0; display: flex; flex-direction: column; gap: 13px; margin-top: 10px; }
+.todo-field-label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 6px; }
+.todo-title-input {
+  width: 100%;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 8px;
+  padding: 9px 10px;
+  outline: none;
+}
+.todo-title-input:focus { border-color: var(--accent-hover); box-shadow: 0 0 0 2px var(--accent-soft); }
+.todo-due-row, .todo-field-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.todo-due-row[hidden], .todo-multi-row[hidden] { display: none; }
+.todo-due-chip {
+  font-size: 12px;
+  color: var(--todo-amber);
+  background: rgba(240, 180, 41, 0.14);
+  border: 1px solid rgba(240, 180, 41, 0.4);
+  border-radius: 20px;
+  padding: 5px 11px;
+}
+.todo-due-clear, .todo-line-pick {
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 7px;
+  padding: 6px 11px;
+  min-height: 26px;
+}
+.todo-due-clear:hover, .todo-line-pick:hover { border-color: rgba(162, 155, 254, 0.45); color: var(--text); }
+.todo-multi-row { font-size: 11.5px; color: #f3c877; background: rgba(240, 180, 41, 0.09); border: 1px solid rgba(240, 180, 41, 0.26); border-radius: 7px; padding: 7px 10px; line-height: 1.6; }
+.todo-line-picks { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.todo-line-pick.active { background: rgba(108, 92, 231, 0.34); border-color: var(--accent-hover); color: #fff; }
+.todo-priority-picks { display: flex; gap: 6px; flex-wrap: wrap; }
+.todo-priority-picks button {
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 7px;
+  padding: 6px 11px;
+  min-height: 26px;
+}
+.todo-priority-picks button:hover { border-color: rgba(162, 155, 254, 0.45); color: var(--text); }
+.todo-priority-picks button.active { background: rgba(108, 92, 231, 0.34); border-color: var(--accent-hover); color: #fff; }
+.todo-priority-picks button[data-priority="high"].active { background: rgba(240, 90, 90, 0.3); border-color: #f08a8a; }
+.todo-priority-picks button[data-priority="low"].active { background: rgba(100, 200, 130, 0.25); border-color: #8fd3a6; }
+.todo-privacy-note { margin: 2px 0 0; font-size: 10.5px; color: #8fd3a6; }
+.todo-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 17px;
+  border-top: 1px solid var(--todo-line);
+  padding-top: 14px;
+  justify-content: flex-end;
+}
+.todo-confirm-cancel, .todo-confirm-ok { font: inherit; font-size: 12px; cursor: pointer; border-radius: 8px; padding: 8px 16px; }
+.todo-confirm-cancel { background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.14); color: var(--muted); }
+.todo-confirm-cancel:hover { color: var(--text); }
+.todo-confirm-ok { background: var(--accent); border: 1px solid var(--accent); color: #fff; box-shadow: 0 4px 14px rgba(108, 92, 231, 0.4); }
+.todo-confirm-ok:hover { background: #7a6bf0; }
+
+/* ---------- 带操作按钮的 toast（demo .toast） ---------- */
+.app-toast-host {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  pointer-events: none;
+}
+.app-toast--action {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(30, 26, 48, 0.98);
+  border: 1px solid rgba(162, 155, 254, 0.4);
+  color: var(--text);
+  font-size: 12px;
+  padding: 8px 13px;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  animation: todo-toast-in 0.2s ease;
+}
+@keyframes todo-toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+.app-toast--action button {
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  color: #cfc7ff;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid rgba(162, 155, 254, 0.5);
+  padding: 1px 2px;
+}
+.app-toast--action button:hover { color: #fff; }
+
+/* ---------- 手动转 Todo 按钮（双入口之二：actions 区常驻，覆盖未命中/敏感条目） ---------- */
+.manual-todo-btn {
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+  font-size: 13px;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background 0.12s, color 0.12s;
+}
+.manual-todo-btn:hover { color: #cfc7ff; background: rgba(108, 92, 231, 0.22); }
+.todo-sensitive-confirm {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: #f3c877;
+  margin: 6px 11px 2px;
+  background: rgba(240, 180, 41, 0.09);
+  border: 1px solid rgba(240, 180, 41, 0.26);
+  border-radius: 7px;
+  padding: 7px 9px;
+}
+.todo-sensitive-confirm button {
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 4px 9px;
+  min-height: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted);
+}
+.todo-sensitive-confirm button:first-of-type { background: var(--accent); border-color: var(--accent); color: #fff; }
+.todo-sensitive-confirm button:hover { filter: brightness(1.12); }
+
+/* 与真实面板一致的可访问性降级 */
+@media (prefers-reduced-motion: reduce) {
+  .auto-todo-hint, .todo-confirm-overlay, .todo-check, .app-toast--action,
+  .todo-row.highlight { animation: none !important; transition: none !important; }
+}
+
+/* ==================== item 视觉对齐 demo（2026-12-01，追加段不动上方既有规则） ====================
+   demo 之所以更耐看的四个来源：
+     ① 卡片 11px 圆角 + 9px 呼吸间距 + 低对比通透底（真实 8px / 6px / 实色 #33333c）
+     ② 等宽字体 + 1.6 行高 + 淡紫正文（真实 13px / 1.4 / break-all）
+     ③ 药丸 chip 按语义分色（真实统一灰底 10px 圆角）
+     ④ hover 紫色描边 + 底色微提亮（真实只有投影加深）
+   硬约束：窗口透明度 --win-alpha、content-visibility 性能、磁吸圆点 --dock-i、
+   入场落位光晕、用户既有 lightbox 修复全部原样保留；颜色一律从主题 token 派生，换肤跟随。 */
+
+/* ① 卡片形态：更圆、更通透、更有呼吸感 */
+.list .item {
+  border-radius: 11px;
+  margin: 0 2px 9px;
+  padding: 11px 12px 10px 18px;
+  background: color-mix(in srgb, var(--card) 78%, transparent);
+  border-color: var(--fd-stroke-card);
+}
+/* ④ hover：紫色描边 + 主色微提亮（投影来自上方 .item:hover，不覆盖） */
+.list .item:hover {
+  border-color: color-mix(in srgb, var(--accent-hover) 58%, transparent);
+  background: color-mix(in srgb, var(--accent-hover) 7%, var(--card));
+}
+/* 复制命中 flash 底色与新卡片底色对齐 */
+.list .item.flash {
+  background: color-mix(in srgb, var(--accent) 18%, var(--card));
+}
+
+/* ② 正文排版：等宽字族 + 更松行高 + 淡紫墨色 */
+.list .item .preview--text {
+  font-family: 'Cascadia Mono', Consolas, 'Microsoft YaHei', monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: color-mix(in srgb, var(--text) 88%, var(--accent-hover));
+  word-break: break-word;
+}
+
+/* ③ meta 与药丸 chip */
+.list .item .meta {
+  gap: 6px;
+  margin-top: 7px;
+}
+.list .item .tag-chip {
+  padding: 2px 8px;
+  font-size: 10.5px;
+  line-height: 15px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--fd-stroke-card);
+}
+/* 语义分色（对齐 demo .chip.meet / .link / .sens / .todostate） */
+.list .item .tag-chip--meeting { color: #f3c877; border-color: rgba(240, 180, 41, .28); background: rgba(240, 180, 41, .1); }
+.list .item .tag-chip--link   { color: #9fb8f3; border-color: rgba(120, 160, 240, .3); background: rgba(120, 160, 240, .1); }
+.list .item .tag-chip--email  { color: #9fb8f3; border-color: rgba(120, 160, 240, .26); background: rgba(120, 160, 240, .08); }
+.list .item .tag-chip--otp,
+.list .item .tag-chip--vuln,
+.list .item .tag-chip--urlcred { color: #f19a9a; border-color: rgba(240, 120, 120, .3); background: rgba(240, 120, 120, .1); }
+/* 敏感 chip 保留既有琥珀中性语义（PRD D3：不遮罩、不恐吓） */
+.list .item .tag-chip--sensitive { color: #e6a23c; border-color: rgba(230, 162, 60, .55); background: rgba(230, 162, 60, .08); }
+.list .item .tag-chip--todo { color: #cfc7ff; border-color: rgba(162, 155, 254, .4); background: rgba(108, 92, 231, .2); }
+.list .item .tag-chip--snippet,
+.list .item .tag-chip--cmd,
+.list .item .tag-chip--config { color: #f0a868; border-color: rgba(243, 156, 18, .28); background: rgba(243, 156, 18, .1); }
+
+/* 会议条目的类型圆点补琥珀色，对齐 demo 的 meeting 竖条；磁吸辉光机制不动 */
+.item--meeting { --bar-color: #f0b429; --bar-i: 1; }
+
+/* ==================== 头部紧凑命令带（2026-12-01 B 方案，追加段不动上方既有规则） ====================
+   背景：header + 搜索(30) + chips(21) + tab(35) = 131px / 550px ≈ 24% 被非内容区占用。
+   B 方案：header 32/40px 常量零改动，搜索与 tab 压进一条 34px 命令带（视觉 tab → 搜索 → 筛选），
+   标签 chips 收进 absolute 浮层（零 layout shift）。头部 131 → 66px，省 65px。
+   硬约束：搜索原地展开（不覆盖 header 固定按钮）、不夺焦、焦点链路零改动。 */
+
+/* ① 命令带容器：34px 单行 flex，紧贴 header 之下 */
+.cmd-row {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--todo-line, rgba(255, 255, 255, 0.09));
+  background: rgba(0, 0, 0, 0.1);
+}
+/* 视觉顺序：胶囊切换（order 1）→ 搜索（2）→ 筛选（3）；源顺序保持测试锚点 search-bar 在前 */
+.cmd-row .view-switch { order: 1; flex: 0 0 auto; }
+.cmd-row .search-toggle,
+.cmd-row .search-bar   { order: 2; }
+.cmd-row .filter-trigger { order: 3; flex: 0 0 auto; }
+
+/* ② 命令带内紧凑形态：胶囊 26px 高（对齐搜索/筛选触发器） */
+.cmd-row .view-switch {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
+  gap: 6px;
+}
+.cmd-row .todo-tab-count { font-size: 9px; }
+
+/* ③ 折叠搜索：静止态只显 ⌕ 图标，展开态显 search-bar；同组 DOM 切换，不新建覆盖层 */
+.cmd-row .search-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--accent-hover);
+  cursor: pointer;
+  position: relative;
+}
+.cmd-row .search-toggle svg { width: 15px; height: 15px; }
+.cmd-row .search-toggle:hover { border-color: var(--accent-hover); background: var(--accent-soft); }
+/* 有搜索词时的小圆点提示（收起后过滤仍生效，避免"隐形过滤"） */
+.cmd-row .search-toggle.has-query::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent-hover);
+}
+/* 默认折叠：search-bar 隐藏 */
+.cmd-row .search-bar {
+  display: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 5px 0 8px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.3);
+}
+/* 展开态：search-bar 显、toggle 隐；segment 保留，header 固定按钮不受影响 */
+.cmd-row.search-expanded .search-bar  { display: flex; }
+.cmd-row.search-expanded .search-toggle { display: none; }
+.cmd-row .search-bar input { font-size: 11.5px; }
+.cmd-row .search-bar .search-btn { width: 16px; height: 16px; }
+.cmd-row .search-bar .search-btn svg { width: 13px; height: 13px; }
+/* 收起按钮 ✕ */
+.cmd-row .search-collapse {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.cmd-row .search-collapse:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+
+/* ④ 筛选触发器：徽标按钮，显示当前筛选态 */
+.cmd-row .filter-trigger {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cmd-row .filter-trigger:hover { border-color: var(--accent-hover); color: var(--text); }
+.cmd-row .filter-trigger[aria-expanded="true"] { border-color: var(--accent-hover); }
+.filter-trigger .filter-badge { font-size: 10.5px; }
+.filter-trigger.has-filter .filter-badge {
+  color: #cfc7ff;
+  background: rgba(108, 92, 231, 0.28);
+  border-radius: 20px;
+  padding: 1px 6px;
+}
+
+/* ⑤ 筛选浮层：absolute 覆盖列表顶部，零 layout shift */
+.filter-popover {
+  position: absolute;
+  top: calc(var(--header-h, 32px) + 34px + 4px);
+  left: 8px;
+  right: 8px;
+  z-index: 40;
+  padding: 9px 10px 11px;
+  border: 1px solid color-mix(in srgb, var(--accent-hover) 35%, transparent);
+  border-radius: 10px;
+  background: var(--fd-acrylic-bg, rgba(44, 44, 52, 0.96));
+  box-shadow: var(--fd-shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.4));
+  animation: filter-pop-in 0.12s ease;
+}
+.filter-popover[hidden] { display: none; }
+@keyframes filter-pop-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+.filter-popover-head { font-size: 10.5px; color: var(--muted); margin-bottom: 8px; letter-spacing: 0.4px; }
+.filter-popover .tag-filter {
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 96px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.filter-popover .tag-filter-chip { border-radius: 20px; padding: 2px 10px; }
+@media (prefers-reduced-motion: reduce) {
+  .filter-popover { animation: none !important; }
+}
+
+/* ==================== 筛选浮层层级 + item 视觉二次对齐（2026-12-01 实机反馈） ====================
+   截图反馈两个问题：
+     ① 标签筛选浮层被历史条目压在下面（`#app > :not(...)` 的 z-index:1 特异性压过 .filter-popover）
+     ② item 卡片仍比 demo 厚重：底色偏亮、正文未统一等宽、actions 常驻把卡片撑高
+   修复只落在浮层与 .list 作用域，不动 header 32/40、FLIP、磁吸圆点、入场光晕。 */
+
+/* ① 浮层层级：特异性必须压过 `#app > :not(...)` 的 (1,1,0) 统一 z-index:1 */
+#app > .filter-popover.filter-popover {
+  z-index: 60;
+}
+.filter-popover {
+  background: rgba(36, 32, 52, 0.96);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.filter-popover-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+}
+.filter-popover .tag-filter-chip {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--fd-stroke-card);
+}
+.filter-popover .tag-filter-chip.active {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent-hover);
+}
+
+/* ② item 二次对齐 demo：低对比通透底 + 更紧凑行距 */
+.list .item {
+  margin: 0 2px 7px;
+  padding: 9px 11px 8px 15px;
+  background: rgba(255, 255, 255, 0.045);
+  border-color: var(--fd-stroke-card);
+}
+.list .item:hover {
+  background: rgba(255, 255, 255, 0.065);
+  border-color: color-mix(in srgb, var(--accent-hover) 45%, transparent);
+}
+.list .item.flash {
+  background: color-mix(in srgb, var(--accent) 16%, var(--card));
+}
+
+/* 正文：文件 / 富文本条目也走 demo 的等宽字体口径 */
+.list .item .preview--file,
+.list .item .preview--rich {
+  font-family: 'Cascadia Mono', Consolas, 'Microsoft YaHei', monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: color-mix(in srgb, var(--text) 88%, var(--accent-hover));
+}
+.list .item .preview--file .file-icon { font-size: 14px; }
+.list .item .preview--file .file-name { font-weight: 400; }
+
+/* meta 退到 demo 的 dim 级文字与药丸 chip */
+.list .item .meta { margin-top: 5px; }
+.list .item .meta-text {
+  font-size: 11px;
+  color: var(--todo-dim);
+}
+.list .item .tag-chip {
+  padding: 1px 7px;
+  font-size: 10.5px;
+  line-height: 15px;
+}
+
+/* actions 悬浮定位：不再常驻占 24px 行高（demo 卡片紧凑的关键差异） */
+.list .item .actions {
+  position: absolute;
+  right: 8px;
+  top: 7px;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+  transition: opacity 0.12s ease;
+}
+.list .item:hover .actions,
+.list .item:focus-within .actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.list .item .auto-todo-hint,
+.list .item .todo-sensitive-confirm { margin-top: 5px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .list .item .actions { transition: none; }
 }

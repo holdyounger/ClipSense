@@ -140,9 +140,9 @@ describe('清空历史二次确认 · 托盘浮窗', () => {
   test('首次点击只展开确认条，取消恢复原行且零 action', () => {
     const { api, sent } = loadTrayScript();
     api.render({ items: [clearHistoryNode()] });
-    api.select('system', true);
+    api.select('menu', true);
     const row = findClearRow(api);
-    assert.ok(row, '系统层应渲染清空历史');
+    assert.ok(row, '2026-12-01 菜单与系统合并后，清空历史归入菜单层渲染');
 
     row.dispatch('click');
     assert.strictEqual(sent.filter((c) => c[0] === 'tray-menu:action').length, 0,
@@ -166,7 +166,7 @@ describe('清空历史二次确认 · 托盘浮窗', () => {
   test('确认按钮才回传一次带令牌的 action；连点不会重复提交', () => {
     const { api, sent } = loadTrayScript();
     api.render({ items: [clearHistoryNode()] });
-    api.select('system', true);
+    api.select('menu', true);
     const row = findClearRow(api);
 
     row.dispatch('click');

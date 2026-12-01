@@ -131,6 +131,13 @@ const clipboardAPI = {
     ipcRenderer.invoke('open-external', url) as Promise<IpcResult | null>,
   removeItem: (id: string): Promise<unknown> =>
     ipcRenderer.invoke('remove-item', id),
+  // ========== 剪贴板转 Todo（2026-12-01 D2） ==========
+  setItemTodo: (id: string, todo: unknown): Promise<IpcResult> =>
+    ipcRenderer.invoke('set-item-todo', id, todo) as Promise<IpcResult>,
+  removeItemTodo: (id: string): Promise<IpcResult> =>
+    ipcRenderer.invoke('remove-item-todo', id) as Promise<IpcResult>,
+  toggleTodoComplete: (id: string): Promise<IpcResult> =>
+    ipcRenderer.invoke('toggle-todo-complete', id) as Promise<IpcResult>,
   clearHistory: (): Promise<unknown> =>
     ipcRenderer.invoke('clear-history'),
   onHistoryUpdated: (callback: (history: PreloadHistoryItem[]) => void): void =>

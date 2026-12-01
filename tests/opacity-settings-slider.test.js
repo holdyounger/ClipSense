@@ -230,7 +230,7 @@ describe('wiring 静态守卫（index.ts）', () => {
     assert.match(src, /ipcMain\.on\('tray-menu:resize'/, '注册尺寸回传 IPC');
     assert.match(src, /_resizeTrayPopup\(size\.width, size\.height\)/, '接线到处理方法');
     assert.match(src, /_resizeTrayPopup\(w: unknown, h: unknown\): void/, '处理方法存在');
-    assert.match(src, /Math\.max\(240, Math\.min\(560, Math\.round\(w\)\)\)/, '宽度上限保护');
+    assert.match(src, /Math\.max\(210, Math\.min\(560, Math\.round\(w\)\)\)/, '宽度上下限保护（2026-12-01 收窄：下限 240→210）');
     assert.match(src, /_computeTrayPopupRect\(w: number, h: number\)/, '定位计算抽成纯函数供 resize 复用');
     assert.match(src, /const \{ x, y \} = this\._computeTrayPopupRect\(width, height\)/, '按新尺寸算目标坐标');
     assert.match(src, /win\.setBounds\(\{ x, y, width, height \}\)/, '单次 setBounds 落地尺寸+坐标（消除两跳抖动）');

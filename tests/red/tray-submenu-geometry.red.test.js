@@ -3,7 +3,7 @@
  * 红灯：托盘菜单几何模型（2026-11-27 D 方案分段控件重构 · 第二版）
  *
  * v2（2026-11-27 小M 拍板）：一二级交互从「双栏并排（card+subpanel row-reverse）」
- * 改为 **D 分段控件形态**（demo/tray-menu-ux-demos.html demoD 已验收）：
+ * 改为 **D 分段控件形态**（archive/托盘菜单D形态-2026-11-30/原始demo/tray-menu-ux-demos.html demoD 已验收）：
  *   - 卡片单列 flex column：内容区 view 在上、分段条 seg 钉底；
  *   - 窗口仍底边锚定托盘（_computeTrayPopupRect 不变）→ 段条屏幕位置恒定；
  *   - 分组头（group-head）被段条按钮取代，侧飞子面板（subpanel）整体退役；
@@ -51,7 +51,7 @@ describe('托盘菜单 D 分段控件几何模型', () => {
     assert.match(html, /key: 'pet', label: '桌宠'/, '段条 5 段之一：桌宠');
     assert.match(html, /key: 'system', label: '系统'/, '段条 5 段之一：系统');
     assert.match(html, /ICON_SEG\.|icon: 'menu'/, '菜单段图标必须来自 GROUP_ICONS 同集（list/menu）');
-    assert.match(html, /grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(38px,\s*1fr\)\)/, '段条自适应栅格（11-28 小M 截图实证：segments 产 6 段含退出段，固定 5 列会把退出段挤到换行）；minmax 38px 下限 + overflow-x 预留扩展');
+    assert.match(html, /grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(30px,\s*1fr\)\)/, '段条自适应栅格（11-28 小M 截图实证：segments 产 6 段含退出段，固定 5 列会把退出段挤到换行）；minmax 30px 下限（2026-12-01 收窄：38→30）+ overflow-x 预留扩展');
     assert.match(html, /font-size:\s*10px/, '段条 icon+label 纵排 10px 口径');
   });
 
@@ -296,7 +296,7 @@ describe('托盘菜单 D 分段控件几何模型', () => {
   });
 
   test('GEO-11：demo D 段条底边恒定——stage-d 固定高度，任何层不撚 stage（2026-11-28 小M 悬停切层底部漂移）', () => {
-    const demo = read('demo/tray-menu-ux-demos.html');
+    const demo = read('archive/托盘菜单D形态-2026-11-30/原始demo/tray-menu-ux-demos.html');
     // CDP 实证（/tmp/seg-bottom-probe.mjs）：demoD 六层逐层点击量 cardBottom，
     // 菜单/透明度/桌宠/系统四层恒 3514，但「界面」层跳到 3724（下移 210px）——
     // 该层内容触顶 max-height:640 把 .stage（min-height:520）撚到 630，flex

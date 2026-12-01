@@ -221,7 +221,8 @@ clipboard-spike/
 ├── .github/
 │   └── workflows/
 │       └── build.yml              # GitHub Actions：编译 + 单元测试（node 24）、Windows 构建、Release
-├── Docs/                          # 调研/PRD/规格/计划/用例/验证报告（部分本地归档）
+├── Docs/                          # 当前调研与 CHANGELOG（历史需求文档已归档）
+├── archive/                       # 按需求独立归档：每个需求含「需求文档」+「原始demo」（本地不同步）
 ├── scripts/
 │   ├── gen-icon.js                # 生成基础图标
 │   ├── copy-assets.js             # 渲染层静态资源同步 dist

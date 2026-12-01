@@ -112,18 +112,33 @@ function openLightbox(item: LightboxImageItem): void {
   overlay.appendChild(imgWrap);
   overlay.appendChild(toolbar);
 
-  // 遮罩空白点击关闭（工具条内点击冒泡回 overlay 时 target≠overlay 不关闭）
-  overlay.addEventListener('click', (e: Event) => {
-    if (e.target === overlay) closeLightbox();
-  });
-
-  // ---- 缩放/平移状态（相对初始适配尺寸） ----
+  // ---- 缩放/平移与点击判定状态（须在 click 监听前声明） ----
   let scale = 1;
   let tx = 0;
   let ty = 0;
   let dragging = false;
   let lastX = 0;
   let lastY = 0;
+  /** 拖拽位移标记：pointermove 超阈值后置位，供 click 判定是否吞掉本次点击 */
+  let dragMoved = false;
+  const DRAG_CLICK_THRESHOLD = 3; // px，小于该位移视作普通点击而非平移
+  /** pointerdown 命中图片标记：pointer capture 会把 click target 重定向到 stage，
+   *  因此不能只看 click 的 target，必须记录按下时到底点在图片还是空白。 */
+  let pointerStartedOnImg = false;
+
+  // 点击非图片区域关闭：stage 铺满 overlay，其空白处的 click target 是 stage，
+  // 不是 overlay（旧实现只判 overlay，导致点空白永远关不掉）。
+  // 图片本身、工具条（target=toolbar/btn/badge）不关闭；
+  // 拖拽平移结束后的 click 由 dragMoved 阈值吞掉，避免松手即误关。
+  overlay.addEventListener('click', (e: Event) => {
+    const target = e.target as Node | null;
+    const shouldClose = target === overlay
+      || (target === imgWrap && !pointerStartedOnImg && !dragMoved);
+    // 每次 click 后复位两个标记，不把本次判定漏到下一次点击
+    pointerStartedOnImg = false;
+    dragMoved = false;
+    if (shouldClose) closeLightbox();
+  });
 
   const applyTransform = (): void => {
     img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
@@ -157,6 +172,8 @@ function openLightbox(item: LightboxImageItem): void {
   imgWrap.addEventListener('pointerdown', (e) => {
     const pe = e as PointerEvent;
     dragging = true;
+    dragMoved = false; // 新一次按压重新判定，避免上一次拖拽标记残留
+    pointerStartedOnImg = pe.target === img; // capture 会改 click target，按下目标才是真相
     lastX = pe.clientX || 0;
     lastY = pe.clientY || 0;
     if (typeof imgWrap.setPointerCapture === 'function' && pe.pointerId !== undefined) {
@@ -166,8 +183,13 @@ function openLightbox(item: LightboxImageItem): void {
   imgWrap.addEventListener('pointermove', (e) => {
     if (!dragging) return;
     const pe = e as PointerEvent;
-    tx += (pe.clientX || 0) - lastX;
-    ty += (pe.clientY || 0) - lastY;
+    const dx = (pe.clientX || 0) - lastX;
+    const dy = (pe.clientY || 0) - lastY;
+    if (Math.abs(dx) > DRAG_CLICK_THRESHOLD || Math.abs(dy) > DRAG_CLICK_THRESHOLD) {
+      dragMoved = true;
+    }
+    tx += dx;
+    ty += dy;
     lastX = pe.clientX || 0;
     lastY = pe.clientY || 0;
     applyTransform();
