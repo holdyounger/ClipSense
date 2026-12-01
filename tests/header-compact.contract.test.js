@@ -1,6 +1,6 @@
 /**
  * 头部紧凑命令带（2026-12-01 B 方案）契约测试。
- * 锁定：DOM 锚点、折叠搜索 class 驱动、筛选浮层零 layout shift、收起不清词语义。
+ * 锁定：DOM 锚点、折叠搜索 class 驱动、筛选浮层零 layout shift、非 Esc 收起不清词、Esc 退出即清词。
  * 纯静态断言（与仓库既有 contract 测试同款），不依赖浏览器。
  */
 const { test, describe } = require('node:test');
@@ -63,11 +63,12 @@ describe('折叠搜索交互语义', () => {
     assert.doesNotMatch(block, /searchInput\.value\s*=\s*''/, 'collapseSearch 不得清空输入框');
   });
 
-  test('Esc 优先级：浮层 → 收起搜索 → 清词，且双监听 defaultPrevented 去重', () => {
-    const block = mainTs.slice(mainTs.indexOf('function handleSearchEscape'), mainTs.indexOf('function handleSearchEscape') + 700);
+  test('Esc 优先级：浮层 → 收起并清词（同一分支）→ 已收起清词，且双监听 defaultPrevented 去重', () => {
+    const block = mainTs.slice(mainTs.indexOf('function handleSearchEscape'), mainTs.indexOf('function handleSearchEscape') + 900);
     assert.match(block, /e\.defaultPrevented/, '双监听去重');
     assert.ok(block.indexOf('closeFilterPopover()') < block.indexOf('collapseSearch()'), '浮层优先于搜索');
-    assert.ok(block.indexOf('collapseSearch()') < block.indexOf('clearSearchQuery()'), '收起优先于清词');
+    assert.match(block, /if \(searchExpanded\) \{[\s\S]{0,160}?collapseSearch\(\);[\s\S]{0,160}?clearSearchQuery\(\);/,
+      'Esc 退出搜索时同步收起并清空词');
   });
 
   test('有词小圆点：has-query 类由 searchQuery 同步', () => {

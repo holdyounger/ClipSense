@@ -305,9 +305,9 @@ describe('A. IPC 驱动接线：header:hover → .header--hover（补测：既�
     assert.strictEqual(h.listEl.style.transform, '');
   });
 
-  test('A3 折叠搜索（2026-12-01 B 方案）：图标 = 聚焦入口，不锁 header 高度；Esc 先收起且保留词', async () => {
-    // 需求变更：2026-10-30 v3.1「常驻搜索 Esc 清词」被 12-01 B 方案「折叠搜索 + Esc 收起不清词」覆盖。
-    //  rationale：收起后过滤结果仍在，若顺手清词会造成「列表被过滤但看不到词」的隐形过滤。
+  test('A3 折叠搜索：图标 = 聚焦入口，不锁 header 高度；Esc 退出即收起并清空词', async () => {
+    // 需求变更（2026-12-01 17:00）：Esc 退出搜索框时同步清空输入并恢复未过滤列表，
+    // 避免「列表被过滤但看不到词」的隐形过滤；blur / 外点 / 再点图标仍保留词。
     const h = loadWiring();
     await h.settle();
     const btn = h.document.getElementById('searchBtn');
@@ -317,7 +317,7 @@ describe('A. IPC 驱动接线：header:hover → .header--hover（补测：既�
     assert.strictEqual(h.document.activeElement, h.document.getElementById('searchInput'), '输入框已聚焦');
     h.handlers.headerHover(false); // 主进程判定：光标已离开 header 带
     drainQueue(h.rafQueue);
-    // Esc 第一次：收起命令带搜索，但保留词与过滤结果
+    // Esc：收起命令带搜索并清空输入，列表恢复未过滤
     const input = h.document.getElementById('searchInput');
     const cmdRow = h.document.getElementById('cmdRow');
     input.value = 'alpha';
@@ -325,11 +325,7 @@ describe('A. IPC 驱动接线：header:hover → .header--hover（补测：既�
     input.dispatch('keydown', { key: 'Escape' });
     await flushAsync();
     assert.strictEqual(cmdRow.classList.contains('search-expanded'), false, 'Esc 收起搜索');
-    assert.strictEqual(input.value, 'alpha', '收起不清词（B 方案语义）');
-    // 第二次 Esc（已收起）才清词
-    input.dispatch('keydown', { key: 'Escape' });
-    await flushAsync();
-    assert.strictEqual(input.value, '', '已收起时 Esc 清词');
+    assert.strictEqual(input.value, '', 'Esc 退出即清空输入框');
   });
 
   test('A4 强制展开·搜索（约束 4 剩余面；菜单已取消迁托盘 2026-09-30）', async () => {

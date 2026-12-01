@@ -8,7 +8,7 @@
  * 依次加载 i18n.js → renderer.js → main.js（直接驱动真实渲染代码，不改写源码），
  * 覆盖 PRD《搜索体验优化-2026-09-10》验收点：
  *   - 点击图标展开 + focusSearch IPC + 输入框聚焦（验收 1）
- *   - 收起即清词四路径：blur / 点击 header 外 / Esc / 再点图标 toggle（验收 2，拍板 #2）
+ *   - 收起语义：blur / 点击 header 外 / 再点图标 toggle 保留词；Esc 退出即清词（验收 2）
  *   - Esc 三态 + IME（isComposing）忽略；不隐藏窗口（无隐藏 IPC 可调，验收 3）
  *   - Ctrl+F 展开聚焦 / 已有词仅聚焦（光标末尾）/ 修饰键不符无动作（验收 4）
  *   - 重显自洽：词非空重显 → 视觉展开不抢焦点（验收 5）
@@ -378,7 +378,7 @@ describe('收起即清词（验收 2；拍板 #2 统一规则）', () => {
     assert.equal(api.getState().searchQuery, 'alpha');
   });
 
-  test('路径三（2026-12-01 B 方案）：Esc（有词）→ 收起但保词 + preventDefault，再按一次才清词', async () => {
+  test('路径三：Esc（有词）→ 收起并立即清空输入 + preventDefault，列表恢复未过滤', async () => {
     const { api, document, window } = loadHarness({ history: TWO_ITEMS });
     await flushAsync();
     await openViaIcon({ document, window });
@@ -389,15 +389,10 @@ describe('收起即清词（验收 2；拍板 #2 统一规则）', () => {
     await flushAsync();
 
     assert.equal(api.getSearchOpen(), false, 'Esc 收起搜索');
-    assert.equal(api.getState().searchQuery, 'alpha', 'B 方案：收起不清词（避免隐形过滤）');
+    assert.equal(api.getState().searchQuery, '', '退出搜索框即清词');
+    assert.equal(input.value, '', '输入框同步清空');
     assert.equal(spy.called, true, 'preventDefault 已调用');
-    assert.equal(findItems(document.getElementById('list')).length, 1, '过滤态保持');
-
-    // 已收起后再按一次 Esc → 清词
-    input.dispatch('keydown', { key: 'Escape', preventDefault: fn });
-    await flushAsync();
-    assert.equal(api.getState().searchQuery, '', '第二次 Esc 清词');
-    assert.equal(findItems(document.getElementById('list')).length, 2);
+    assert.equal(findItems(document.getElementById('list')).length, 2, '列表恢复未过滤');
   });
 
   test('路径四（toggle）：展开且持焦时再点图标 → 清词收起', async () => {
@@ -467,7 +462,7 @@ describe('Esc 三态 + IME（验收 3）', () => {
     document.dispatch('keydown', { key: 'Escape' });
     await flushAsync();
 
-    assert.equal(api.getState().searchQuery, 'alpha', '未持焦 Esc 兜底收起，但保词（B 方案）');
+    assert.equal(api.getState().searchQuery, '', '未持焦 Esc 兜底收起并清词');
   });
 });
 
@@ -628,12 +623,8 @@ describe('Esc 与标签筛选独立（拍板 #1）', () => {
     await flushAsync();
 
     assert.equal(api.getSearchOpen(), false, '搜索已收起');
-    assert.equal(api.getState().activeTagFilter, 'link', '标签筛选态不被 Esc 清除（第一次 Esc）');
-    assert.equal(api.getState().searchQuery, 'alpha', 'B 方案：第一次 Esc 保词');
-    // 第二次 Esc 才清词 → 列表回到纯标签交集
-    input.dispatch('keydown', { key: 'Escape' });
-    await flushAsync();
-    assert.equal(api.getState().searchQuery, '', '第二次 Esc 清词');
+    assert.equal(api.getState().activeTagFilter, 'link', '标签筛选态不被 Esc 清除');
+    assert.equal(api.getState().searchQuery, '', 'Esc 退出搜索即清词');
     assert.deepEqual(
       api.filterHistory(api.getState().fullHistory).map(i => i.id),
       ['a'],
@@ -873,9 +864,9 @@ describe('实机 BUG 修复回归二：Escape 按键检查 + 输入框 no-drag�
     input.dispatch('keydown', { key: 'Escape', preventDefault: () => {} });
     await flushAsync();
 
-    // B 方案：第一次 Esc 收起搜索但保词（按键检查仍生效，非 Esc 键不误伤）
+    // Esc 退出搜索即清空（按键检查仍生效，非 Esc 键不误伤）
     assert.equal(api.getSearchOpen(), false, 'Esc 正常收起（按键检查不误伤）');
-    assert.equal(api.getState().searchQuery, 'alpha', 'B 方案：收起保词');
+    assert.equal(api.getState().searchQuery, '', 'Esc 退出即清词');
   });
 
   test('CSS 结构：.header-search 容器带 no-drag（展开态输入框可点击）', () => {

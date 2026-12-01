@@ -1362,9 +1362,9 @@ async function refresh(): Promise<void> {
 // 状态机：收起态（输入框 0 宽不可达）⇄ 展开态（输入框 flex 占满 header 中部，
 // title/倒计时徽标让位，main.css .header.search-open）。
 //
-// 收起即清词（拍板 #2 统一规则）：输入框 blur / 点击 header 外区域 / Esc / 再点图标——
-// 任何收起路径一律 searchQuery='' + input.value='' + refresh()，列表回到未过滤态，
-// 杜绝「列表被过滤但看不到搜索框」的隐形过滤不一致。不隐藏窗口。
+// 收起语义（2026-12-01）：blur / 点击 header 外区域 / 再点图标只收起、保留词；
+// Esc 是唯一「退出即清词」路径（collapseSearch + clearSearchQuery），
+// 避免「列表被过滤但看不到词」的隐形过滤。不隐藏窗口。
 const headerEl = document.getElementById('header')!;
 const searchBtn = document.getElementById('searchBtn')!;
 // 头部紧凑命令带（2026-12-01 B 方案）：折叠搜索 + 筛选浮层
@@ -1433,9 +1433,9 @@ function collapseSearch(): void {
   window.clipboardAPI.setSearchActive(false);
 }
 
-/** 清词（Esc 在搜索已收起时触发 / 无匹配空态清除按钮）：恢复未过滤列表 */
+/** 清词（Esc 退出搜索 / 无匹配空态清除按钮）：恢复未过滤列表 */
 function clearSearchQuery(): void {
-  if (searchQuery === '') return;
+  if (searchQuery === '' && searchInput.value === '') return;
   searchQuery = '';
   searchInput.value = '';
   syncSearchToggleDot();
@@ -1443,9 +1443,10 @@ function clearSearchQuery(): void {
 }
 
 /**
- * Esc 优先级（2026-12-01）：① 筛选浮层 → ② 收起搜索（保留词）→ ③ 清词 → ④ 无动作。
+ * Esc 优先级（2026-12-01，17:00 调整为「退出即清词」）：
+ * ① 筛选浮层 → ② 收起搜索并清空词 → ③ 已收起时清词 → ④ 无动作。
  * IME 组合中（e.isComposing）忽略。输入框与 document 双监听用 defaultPrevented 短路，
- * 保证单次 Esc 只走一步（否则第一处收起后第二处会顺势清词，违背"保留词"语义）。
+ * 保证单次 Esc 只走一步（否则 document 兜底会重复触发清词）。
  */
 function handleSearchEscape(e: KeyboardEvent): void {
   if (e.key !== 'Escape' && e.keyCode !== 27) return;
@@ -1454,7 +1455,11 @@ function handleSearchEscape(e: KeyboardEvent): void {
   if (typeof e.preventDefault === 'function') e.preventDefault();
 
   if (filterPopoverOpen) { closeFilterPopover(); return; }
-  if (searchExpanded) { collapseSearch(); return; }
+  if (searchExpanded) {
+    collapseSearch();
+    clearSearchQuery(); // 退出搜索框即清空输入并恢复未过滤列表
+    return;
+  }
   clearSearchQuery();
 }
 
@@ -1493,8 +1498,8 @@ searchInput.addEventListener('input', () => {
   }, 150);
 });
 
-// Esc：输入框持焦时直接接住；document 级兕底覆盖「展开但未持焦」（重显自洽态）。
-// 两处都触发时，先到者已把 searchOpen 置 false，后者幂等短路，单次执行。
+// Esc：输入框持焦时直接接住；document 级兜底覆盖「展开但未持焦」（重显自洽态）。
+// 两处都触发时，先到者已把 searchExpanded 置 false，后者幂等短路，单次执行。
 searchInput.addEventListener('keydown', handleSearchEscape);
 
 // document 级键盘：
