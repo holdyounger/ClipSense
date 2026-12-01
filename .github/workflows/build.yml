@@ -137,83 +137,18 @@ jobs:
           console.log(`package.json version → ${version}`);
           NODE
 
-      # 原生模块架构隔离（mac 双架构关键）：
-      # npm ci 依 package-lock 把 koffi 全平台 binding 都装进 node_modules（顶层、
-      # .koffi-* 暂存、嵌套位置都有），单删顶层 @koromix/koffi-darwin-x64 不彻底：
-      # 上一次构建就因此把 x86_64 的 koffi.node 打进了 arm64 包，触发 Verify 失败。
-      # 这里按 file 实测架构逐个删，只保留目标架构的 .node，打包前 node_modules 纯净。
-      - name: Install koffi native binding (arm64)
+      # macOS 构建（回归 v1.0.25 已验证成功的单次构建方式）：
+      # package.json 的 build.mac.target 已声明 dmg/zip 各含 arm64+x64 双架构，
+      # electron-builder 单次调用即产出两个架构；koffi 运行时按 process.arch
+      # 自选对应 binding，npm ci 装的全平台 binding 是正确状态，无需人工隔离。
+      # 0ae0444 曾尝试「分架构 install + --arch 分别构建 + Verify arch consistency」，
+      # 但 --arch 被 target 的 arch 数组覆盖（每条命令都重打双架构），反复覆盖反而
+      # 制造跨架构污染并让 Verify 误报，导致 v1.0.26 起 Release 连续发不出包。
+      - name: Build Electron app (macOS arm64 + x64)
         shell: bash
-        run: |
-          set -euo pipefail
-          npm install --no-save --no-audit --no-fund --force @koromix/koffi-darwin-arm64@3.1.6
-          keep=0
-          while IFS= read -r f; do
-            desc=$(file -b "$f")
-            case "$desc" in
-              *arm64*) keep=$((keep+1)); echo "keep  : $desc <- ${f##*/node_modules/}" ;;
-              *) echo "remove: $desc <- ${f##*/node_modules/}"; rm -f "$f" ;;
-            esac
-          done < <(find node_modules -type f -name 'koffi.node')
-          echo "arm64 koffi.node kept=$keep"
-          [ "$keep" -gt 0 ] || { echo "::error::arm64 koffi.node 缺失"; exit 1; }
-
-      - name: Build Electron app (macOS arm64)
-        shell: bash
-        run: npm run build:ts && npx electron-builder --mac --arm64 --publish never
+        run: npm run build:mac -- --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install koffi native binding (x64)
-        shell: bash
-        run: |
-          set -euo pipefail
-          # --force 必需：arm64 运行器装 x64 包会触发 EBADPLATFORM（cpu 不匹配）被拒
-          npm install --no-save --no-audit --no-fund --force @koromix/koffi-darwin-x64@3.1.6
-          # 同 arm64 分支：按实测架构清理，只留 x86_64，杜绝 arm64 binding 混入 x64 包
-          keep=0
-          while IFS= read -r f; do
-            desc=$(file -b "$f")
-            case "$desc" in
-              *x86_64*) keep=$((keep+1)); echo "keep  : $desc <- ${f##*/node_modules/}" ;;
-              *) echo "remove: $desc <- ${f##*/node_modules/}"; rm -f "$f" ;;
-            esac
-          done < <(find node_modules -type f -name 'koffi.node')
-          echo "x86_64 koffi.node kept=$keep"
-          [ "$keep" -gt 0 ] || { echo "::error::x86_64 koffi.node 缺失"; exit 1; }
-
-      - name: Build Electron app (macOS x64)
-        shell: bash
-        run: npx electron-builder --mac --x64 --publish never
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      # 架构自检：产物里的 koffi.node 必须与 App 主程序架构一致，否则直接失败，
-      # 不让错架构安装包流到 Release（本机 build/mac 就曾打过 arm64 二进制进去）。
-      - name: Verify arch consistency
-        shell: bash
-        run: |
-          set -euo pipefail
-          check() {
-            app="$1"; want="$2"
-            bin=$(find "$app" -path "*/Contents/MacOS/*" -type f -perm -u+x | head -1)
-            echo "--- $app"
-            echo "app : $(file -b "$bin" | cut -d, -f1-2)"
-            file -b "$bin" | grep -q "$want" || { echo "::error::主程序架构不是 $want"; exit 1; }
-            # 逐个校验，且要求至少存在一个：漏装原生模块也要在这里暴露
-            count=0
-            while IFS= read -r n; do
-              count=$((count + 1))
-              echo "ffi : $(file -b "$n" | cut -d, -f1-2) <- ${n##*/node_modules/}"
-              file -b "$n" | grep -q "$want" || {
-                echo "::error::$n 架构不是 ${want}（跨架构打包）"
-                exit 1
-              }
-            done < <(find "$app" -name 'koffi.node')
-            [ "$count" -gt 0 ] || { echo "::error::$app 内没有 koffi.node"; exit 1; }
-          }
-          check build/mac-arm64/ClipSense.app arm64
-          check build/mac/ClipSense.app x86_64
 
       # 发布统一交给末尾 Create Release job（needs [build-windows, build-macos]）：
       # 它在两个 build job 成功后才创建 Release，时序上有产物可传。
