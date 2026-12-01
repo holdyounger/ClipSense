@@ -137,11 +137,88 @@ jobs:
           console.log(`package.json version → ${version}`);
           NODE
 
-      - name: Build Electron app (macOS)
+      # 原生模块架构隔离（mac 双架构关键）：
+      # macos-latest 是 arm64 运行器，npm ci 只会装 @koromix/koffi-darwin-arm64。
+      # electron-builder 打 x64 包时复用同一份 node_modules，于是 x64 App 里被塞进
+      # arm64 的 koffi.node —— asarUnpack 后随包分发，Intel Mac 上一启动就
+      # "incompatible architecture" 崩溃。两个架构各装各的，互不残留。
+      - name: Install koffi native binding (arm64)
         shell: bash
-        run: npm run build:mac -- --publish onTagOrDraft
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-audit --no-fund --force @koromix/koffi-darwin-arm64@3.1.6
+          rm -rf node_modules/@koromix/koffi-darwin-x64
+          node -e "
+            const fs = require('node:fs');
+            const f = 'node_modules/@koromix/koffi-darwin-arm64/darwin_arm64/koffi.node';
+            if (!fs.existsSync(f)) throw new Error('缺少 arm64 koffi.node: ' + f);
+          "
+
+      - name: Build Electron app (macOS arm64)
+        shell: bash
+        run: npm run build:ts && npx electron-builder --mac --arm64 --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install koffi native binding (x64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # --force 必需：arm64 运行器装 x64 包会触发 EBADPLATFORM（cpu 不匹配）被拒
+          npm install --no-save --no-audit --no-fund --force @koromix/koffi-darwin-x64@3.1.6
+          rm -rf node_modules/@koromix/koffi-darwin-arm64
+          node -e "
+            const fs = require('node:fs');
+            const f = 'node_modules/@koromix/koffi-darwin-x64/darwin_x64/koffi.node';
+            if (!fs.existsSync(f)) throw new Error('缺少 x64 koffi.node: ' + f);
+          "
+
+      - name: Build Electron app (macOS x64)
+        shell: bash
+        run: npx electron-builder --mac --x64 --publish never
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # 架构自检：产物里的 koffi.node 必须与 App 主程序架构一致，否则直接失败，
+      # 不让错架构安装包流到 Release（本机 build/mac 就曾打过 arm64 二进制进去）。
+      - name: Verify arch consistency
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() {
+            app="$1"; want="$2"
+            bin=$(find "$app" -path "*/Contents/MacOS/*" -type f -perm -u+x | head -1)
+            echo "--- $app"
+            echo "app : $(file -b "$bin" | cut -d, -f1-2)"
+            file -b "$bin" | grep -q "$want" || { echo "::error::主程序架构不是 $want"; exit 1; }
+            # 逐个校验，且要求至少存在一个：漏装原生模块也要在这里暴露
+            count=0
+            while IFS= read -r n; do
+              count=$((count + 1))
+              echo "ffi : $(file -b "$n" | cut -d, -f1-2) <- ${n##*/node_modules/}"
+              file -b "$n" | grep -q "$want" || {
+                echo "::error::$n 架构不是 $want（跨架构打包）"
+                exit 1
+              }
+            done < <(find "$app" -name 'koffi.node')
+            [ "$count" -gt 0 ] || { echo "::error::$app 内没有 koffi.node"; exit 1; }
+          }
+          check build/mac-arm64/ClipSense.app arm64
+          check build/mac/ClipSense.app x86_64
+
+      # 发布只在 tag 上进行；这里只上传已打好的产物（含 blockmap/latest-mac.yml），
+      # 绝不再跑一遍 electron-builder —— 重打包会复用同一份 node_modules，
+      # 架构隔离就白做了。
+      - name: Publish release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload "${GITHUB_REF_NAME}" \
+            build/*.dmg build/*.zip build/*.blockmap build/latest-mac.yml \
+            --clobber
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4

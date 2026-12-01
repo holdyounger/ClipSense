@@ -37,3 +37,5 @@ pet-moves/*.webm.before-*
 src/renderer/pet-moves/*.before*
 diag-stage*.js
 .openclaw
+.wiscode
+.wisharness
