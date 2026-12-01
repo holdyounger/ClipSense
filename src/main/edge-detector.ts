@@ -84,6 +84,13 @@ interface EdgeCountdownState {
 
 const { screen } = require('electron') as { screen: EdgeScreenApi };
 const { DRAWER } = require('./trigger-anim') as { DRAWER: { travel: number; restWidth: number } };
+/** 贴边条高度规范（2026-12-01 定稿，替代前两轮无依据试错的 48/72）：
+ *  贴边条 = 面板收起后 header 留下的把手，高度必须 ≤ header hover 态 60px，
+ *  否则把手比展开后的 header 还大、视觉层级倒挂（72px 即栽在这里）。
+ *  取 56px：既落入 [静止 header 32, hover header 60] 区间，又与 macOS 既有
+ *  TRIGGER_BAR_HEIGHT_MAC=56 对齐，跨平台观感统一。热区高度 = 窗口高度。 */
+const TRIGGER_BAR_HEIGHT_WIN = 56;
+const TRIGGER_BAR_HEIGHT_MAC = 56;
 // Header 可变高度（方案 A，2026-09-28）：hover 判定纯逻辑 + 高度常量（header-hover）
 const {
   isCursorInHeaderRegion, clampHeaderHeight, createHeaderHoverState,
@@ -194,8 +201,9 @@ class EdgeDetector {
     this.isActive = false;
     this.isWindowVisible = false;
     this.edgeWidth = 5;
-    /** 触发条真实命中宽度；不能把透明外壳扩展成整段屏幕区域 */
-    this.triggerWidth = 6;
+    /** 触发条真实命中宽度（2026-12-01 规范定稿 12px：原 6 → 试错 16 之间取克制值）；
+     *  不能把透明外壳扩展成整段屏幕区域 */
+    this.triggerWidth = 12;
     /** 贴边触发条高度兜底：静止态 header 常量（方案 A 硬前提，32 替代旧实测兜底 56） */
     this.triggerHeight = HEADER_REST_HEIGHT;
     this.hideDelay = 3000;       // 鼠标离开后 3s 隐藏
@@ -402,8 +410,9 @@ class EdgeDetector {
 
       // 只有隐藏后的独立 triggerWindow 才是唤出热区。
       // 面板显示时不再把主窗口贴边区域当作触发条，避免 hover 整个窗口边框触发逻辑。
-      // V1.0.4：舞台窗口固定 24px 后，唤出热区不再等于物理窗口——仍按屏缘
-      // triggerWidth(6px) 锚定（条体静止可见区），避免 18px 预留区误触发热区。
+      // V1.0.4：舞台窗口固定 30px 后，唤出热区不再等于物理窗口——仍按屏缘
+      // triggerWidth(12px，2026-12-01 规范定稿) 锚定（条体静止可见区），避免 18px
+      // 预留抽屉区误触发热区。
       let triggerBounds: EdgeRect | null = null;
       if (this._mode === 'edge' // pet/hidden 模式：贴边热区失效（桌宠命中/显式唤出接管）
         && !this.isWindowVisible && this.triggerWindow && !this.triggerWindow.isDestroyed()) {
@@ -565,10 +574,16 @@ class EdgeDetector {
       // 有外部 hide()（如切桌宠模式）绕过了本模块——复位标记继续弹出
       if (!this.mainWindow.isVisible()) this.isWindowVisible = false;
       else {
-        // 已可见时消费挂起的显式唤出意图（不重播动画，仅补焦点）
+        // 已可见时消费挂起的显式唤出意图（不重播动画，仅重抓粘贴目标）
         if (this._focusAfterShow) {
           this._focusAfterShow = false;
-          try { this.mainWindow.focus(); } catch (_) { /* 销毁竞态 */ }
+          // 双击粘贴目标修复（2026-12-01）：面板已可见时再按 Alt+V 会走这条早退分支。
+          // 2026-12-01 二次修复：不再 focus()——WS_EX_NOACTIVATE 不挡程序化激活，
+          // focus() 仍会把 Windows 前台从目标窗口（WorkBuddy 输入框）抢到面板，
+          // 输入框内部焦点随之丢失，双击注入落空。这里只刷新目标，前台保持不动。
+          if (this._onShown) {
+            try { this._onShown(); } catch (_) { /* 回调异常不阻断 */ }
+          }
         }
         return;
       }
@@ -601,6 +616,16 @@ class EdgeDetector {
 
     let targetX: number | undefined;
     let targetY: number | undefined;
+    // 固定态切桌宠等外部路径会在面板仍在场时 forceShow（2026-12-01 位置跳变修复）：
+    // 面板拖拽走 CSS -webkit-app-region 原生通道，从不回写 _lastDraggedPos，
+    // 该字段恒为 BrowserWindow 创建时的居中坐标。对可见窗口重跑弹出链时若按
+    // 拖拽位/默认位 setBounds，主面板会跳到屏幕中央。原位可见 = 用户最终位置，
+    // 以当前 bounds 为准重显，几何零变化（也避开透明窗无谓 setBounds 的 DWM 闪烁）。
+    if (this.mainWindow.isVisible()) {
+      const current = this.mainWindow.getBounds();
+      targetX = current.x;
+      targetY = current.y;
+    }
     // 防御：残留的 _hiddenAtPos 若落在工作区外（异常中断残留），直接丢弃，
     // 回退到拖拽位置/默认位置，避免窗口唤出到屏幕外。
     if (this._hiddenAtPos) {
@@ -643,13 +668,20 @@ class EdgeDetector {
     this.mainWindow.setMinimumSize(0, 0);
     this.mainWindow.setIgnoreMouseEvents(false);
     this._modPass.reset(); // 残留确认态不跨显示周期：弹回后按当前键态重新确认
-    this.mainWindow.setBounds({
+    const nextBounds = {
       x: Math.round(targetX),
       // targetX/Y 由三条路径成对赋值（隐藏位/拖拽位/工作区回退），逻辑上恒同时有值
       y: Math.round(targetY!),
       width: windowWidth,
       height: windowHeight,
-    });
+    };
+    // 可见透明窗 setBounds = DWM 表面重分配 = 整窗闪一下（项目多处既有结论）。
+    // 几何完全相同时彻底跳过——例如对仍在场的面板重复 forceShow 时零窗口操作。
+    const wb = this.mainWindow.getBounds();
+    if (wb.x !== nextBounds.x || wb.y !== nextBounds.y
+      || wb.width !== nextBounds.width || wb.height !== nextBounds.height) {
+      this.mainWindow.setBounds(nextBounds);
+    }
 
     const edge = this._hiddenAtPos ? this._hiddenEdge : this._getNearestEdgeForPoint(targetX, display!);
     this._showEdge = edge;
@@ -731,18 +763,13 @@ class EdgeDetector {
     if (gen !== this._showGeneration) return; // 已被 stop()/新一轮弹出取代
     this._showTransitionGen = gen; // 过渡已启动：迟到确认/超时兜底不得重入
     console.log('[Perf] summon prepare→show ' + (performance.now() - __showT0).toFixed(1) + 'ms');
-    if (this._focusAfterShow) {
-      // 显式唤出（Alt+V）：show() 激活 + focus() 让窗口真正持有键盘焦点。
-      // 焦点必须在 show 之后取——旧版在 toggle() 返回时（窗口仍隐藏）调用 focus()
-      // 是空操作，面板出现后不持焦点：首次点击被系统激活吞掉（双击变单击）。
-      this._focusAfterShow = false;
-      this.mainWindow.show();
-      this.mainWindow.focus();
-      const focusedAfter = this.mainWindow.isFocused?.() ?? false;
-      console.log(`[Edge] 显式唤出 focus 结果: isFocused=${focusedAfter} showTime=${(performance.now() - __showT0).toFixed(0)}ms`);
-    } else {
-      this.mainWindow.showInactive();
-    }
+    // 2026-12-01 二次修复：显式唤出（Alt+V）也不再 show()+focus()。
+    // NOACTIVATE 只挡「用户点击激活」，挡不住程序化 SetForegroundWindow；
+    // focus() 会把目标窗口（WorkBuddy 输入框）的前台焦点抢走，双击粘贴必失效。
+    // 统一走 showInactive()：面板可见但不持焦，目标输入框焦点全程保留。
+    // 搜索输入仍需键盘时由 focus-search IPC 临时移除 NOACTIVATE 并聚焦。
+    if (this._focusAfterShow) this._focusAfterShow = false;
+    this.mainWindow.showInactive();
     this._appliedOpacity = null; // 滑出期间透明度残值作废，按当前状态重设（首帧即正确）
     this._syncWindowOpacity();
     this._lastIsOverPanel = false;
@@ -897,20 +924,21 @@ class EdgeDetector {
     // 主面板完全隐藏，独立触发窗口负责边缘唤出。
     const triggerDisplay = screen.getDisplayNearestPoint({ x: snapX, y });
     // triggerWindow 只占据可见触发条本身，透明区域不会成为命中热区。
-    // V1.0.4 抽屉舞台：物理窗口固定 restWidth + travel（24px），条体锚定屏缘；
-    // 静止态可见条 6px，多余 18px 为抽屉拉出预留空间且点击穿透。
+    // V1.0.4 抽屉舞台：物理窗口固定 restWidth + travel（30px），条体锚定屏缘；
+    // 静止态可见条 12px（2026-12-01 规范定稿），多余 18px 为抽屉拉出预留空间且点击穿透。
     // macOS（2026-11-11 原生化二轮）：无真抽屉动画，舞台收窄为 14px
     // （把手 4 + 边距 2 + 脉冲扩宽余量 8）——透明失效场景白框面积最小化；
-    // Windows 保持 24px 抽屉舞台不变。
+    // Windows 保持 30px 抽屉舞台（2026-12-01 规范定稿）。
     const stageWidth = process.platform === 'darwin' ? 26 : DRAWER.restWidth + DRAWER.travel;
     const triggerX = targetEdge === 'right'
       ? triggerDisplay.workArea.x + triggerDisplay.workAreaSize.width - stageWidth
       : triggerDisplay.workArea.x;
-    // 高度与主面板静止态 header 一致：贴边热区只有 header 部分
-    //（方案 A：_headerHeight 常量化 40 + 钳制 ≤44，滑出时 hover 态强制复位）。
-    // macOS(2026-11-11 原生化三轮):胶囊把手比例更修长,固定 56px;
-    // Windows 维持 header 对齐不变。
-    const triggerHeight = process.platform === 'darwin' ? 56 : (this._headerHeight || this.triggerHeight);
+    // 高度（2026-12-01 放大）：Windows 由跟随 header 静止态 32px 提到固定 48px，
+    //  macOS 维持 56px 胶囊。热区高度 = 窗口高度，显示区域与命中区域同步放大。
+    //  旧口径「贴边热区只有 header 部分」（方案 A / clamp≤36）已被放大需求取代；
+    //  constructor 的 triggerHeight / _headerHeight 仍保留 HEADER_REST_HEIGHT 初值
+    //  供 header hover 状态机使用（测试锁定），此处仅覆盖触发窗口显示高度。
+    const triggerHeight = process.platform === 'darwin' ? TRIGGER_BAR_HEIGHT_MAC : TRIGGER_BAR_HEIGHT_WIN;
     // 滑出即收起 header（约束 4「面板即将收起」规则：跳过收起补间直接 snap），
     // 并复位 hover 状态机，防止下次弹出前残留 true。
     this._headerHover.reset();
@@ -934,7 +962,7 @@ class EdgeDetector {
            ? window.__clipSenseBarApplyEdge('${targetEdge === 'right' ? 'right' : 'left'}')
            : (document.getElementById('bar').className = '${targetEdge === 'right' ? 'right' : 'left'}')`
       ).catch(() => {});
-      this.triggerWindow.setIgnoreMouseEvents(true); // 舞台 24px 点击穿透；唤出走主进程轮询
+      this.triggerWindow.setIgnoreMouseEvents(true); // 舞台 30px 点击穿透；唤出走主进程轮询
       this.triggerWindow.showInactive();
     }
     this.isWindowVisible = false;
@@ -1225,6 +1253,11 @@ class EdgeDetector {
    * _applyHideMode 走 mainWindow.hide() 绕过 _hideWindow 动画链，
    * isWindowVisible 残留 true → 下次 forceShow 被「已可见」守卫早退。
    * 仅复位内存状态，零窗口操作零动画。
+   *
+   * 2026-12-01 位置保持：_hideWindow 原本负责写 _hiddenAtPos（下次唤出的落点），
+   * 外部 hide 绕过它后该字段可能为空 → forceShow 回退 _lastDraggedPos，
+   * 而原生拖拽（CSS -webkit-app-region）从不回写该字段，面板跳回启动居中位。
+   * 故外部隐藏前同样记下最后可见位置（仍为零窗口操作）。
    */
   notifyExternalHide(): void {
     this._cancelHideTimer();
@@ -1235,6 +1268,26 @@ class EdgeDetector {
     this._focusAfterShow = false;
     this._isHiding = false;
     this.isWindowVisible = false;
+    if (this.mainWindow && !this.mainWindow.isDestroyed() && this.mainWindow.isVisible()) {
+      const b = this.mainWindow.getBounds();
+      this._hiddenAtPos = { x: b.x, y: b.y };
+    }
+  }
+
+  /**
+   * 面板已在场、但不需要重播弹出链时的状态对账（2026-12-01 切桌宠闪烁修复）。
+   * 与 notifyExternalHide 同一套作废逻辑（在途 prepare/show 的迟到回调不得再把
+   * 已显示内容变透明），区别只是可见标记保持 true，且零窗口几何/可见性操作。
+   */
+  markVisibleWithoutShow(): void {
+    this._cancelHideTimer();
+    this._cancelHideAnimation();
+    if (this._showAnimationId && this._showAnimationId !== 'pending') clearTimeout(this._showAnimationId);
+    this._showAnimationId = null;
+    this._showGeneration++;
+    this._focusAfterShow = false;
+    this._isHiding = false;
+    this.isWindowVisible = true;
   }
   forceShow(display: EdgeDisplay | null = null, focusOnShow = false): void {
     this._cancelHideAnimation();

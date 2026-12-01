@@ -1570,13 +1570,15 @@ document.addEventListener('pointerdown', (e) => {
   closeFilterPopover();
 }, true);
 
-// 面板任意处按下 → 按需启用键盘焦点（2026-09-10 实机 BUG1「Ctrl+F 不响应」修复）：
-// 不夺焦架构下键盘事件只在面板持焦后可达，此前仅搜索框/图标两条路径启用——用户
-// 唤出后直接按 Ctrl+F 或点击列表再按，物理不可达。现扩展为面板任意 pointerdown
-// 都走 focusSearch（幂等：setFocusable(true)+focus+webContents.focus 重复调用无
-// 副作用）。不夺焦承诺不变：Alt+V 唤出仍不自动聚焦，仅用户显式点击面板才启用；
-// 双击粘贴由 paste-bridge 双击瞬间重抓目标前台，不受影响（实机回归项）。
-document.addEventListener('pointerdown', () => {
+// 面板按下 → 按需启用键盘焦点（2026-12-01 双击夺焦修复）：
+// 列表区域是双击粘贴的手势区，第一次点击就把 Windows 前台抢成面板 → 目标窗口
+// （WorkBuddy 输入框）失焦，第二次点击的 Ctrl+V 注入落空。主面板常态
+// WS_EX_NOACTIVATE，这里对列表点击直接跳过 focusSearch，前台始终留在目标窗口。
+// 其它区域（header/按钮/非列表空白）点击仍走 focusSearch：临时移除 NOACTIVATE
+// 并聚焦渲染层，保留 Ctrl+F / 输入法可达（历史 BUG1 的修复意图不丢）。
+document.addEventListener('pointerdown', (e) => {
+  const target = e.target as Node | null;
+  if (target && listEl.contains(target)) return;
   window.clipboardAPI.focusSearch();
 });
 

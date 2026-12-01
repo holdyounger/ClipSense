@@ -823,15 +823,18 @@ describe('实机 BUG 修复回归：伪 blur 过滤 + 面板级焦点启用（20
     assert.equal(api.getState().searchQuery, 'alpha', '词保留（常驻搜索：blur 不清词）');
   });
 
-  test('BUG1：面板任意 pointerdown → focusSearch 启用键盘焦点', async () => {
+  test('BUG1 修正：列表 pointerdown 不抢焦（保双击粘贴），其它区域仍启用键盘焦点', async () => {
     const { api, document, window } = loadHarness({ history: TWO_ITEMS });
     await flushAsync();
     const before = window._calls.focusSearch;
 
     document.dispatch('pointerdown', { target: document.getElementById('list') });
     await flushAsync();
+    assert.equal(window._calls.focusSearch, before, '列表点击不得抢走目标窗口焦点（双击第一次点击）');
 
-    assert.ok(window._calls.focusSearch > before, '面板点击即启用键盘焦点');
+    document.dispatch('pointerdown', { target: document.getElementById('header') });
+    await flushAsync();
+    assert.ok(window._calls.focusSearch > before, '非列表区域点击仍启用键盘焦点');
   });
 });
 

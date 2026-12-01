@@ -1,0 +1,327 @@
+<!doctype html>
+<!-- update-window.html — 检查更新独立窗口（2026-12-01 小M）
+     替代原「托盘气泡通知 + 无进度下载」：托盘「检查更新」改为打开本独立窗口，
+     视觉对齐「关于」卡片（🐾 logo / 标题 / 版本 / 主按钮），并实时显示下载进度。
+     状态机：checking → up-to-date / available / downloading / ready / error / no-asset。
+     数据全部走现有 IPC（update-check / update-download / update-install），
+     进度经 update-download-progress 由主进程按 event.sender 精确推到本窗口。
+     沿用 skills-window 范式：nodeIntegration + contextIsolation:false（无 preload）。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>检查更新 · ClipSense</title>
+<style>
+  :root {
+    --brand: var(--accent, #6c5ce7);
+    --brand-soft: color-mix(in srgb, var(--brand) 25%, transparent);
+    --ink: #1c1c1e; --sub: #6e6e73; --line: rgba(0,0,0,.08);
+    --ok: #1a9d5a; --warn: #b26a00; --err: #c0392b;
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; padding: 0;
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--ink); background: #f5f6fa; user-select: none;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  /* 自绘标题栏：整条可拖动，关闭按钮 no-drag */
+  .titlebar {
+    -webkit-app-region: drag; height: 40px; flex: 0 0 40px;
+    display: flex; align-items: center; gap: 8px; padding: 0 12px;
+    background: rgba(255,255,255,.86); border-bottom: 1px solid var(--line);
+  }
+  .titlebar .logo { font-size: 16px; }
+  .titlebar .tt { font-size: 12px; font-weight: 600; }
+  .titlebar .spacer { flex: 1; }
+  .titlebar .btn-ico {
+    -webkit-app-region: no-drag; width: 26px; height: 26px; border: 0; border-radius: 7px;
+    background: transparent; color: var(--sub); font-size: 15px; cursor: pointer; line-height: 26px;
+  }
+  .titlebar .btn-ico:hover { background: rgba(0,0,0,.06); color: var(--ink); }
+
+  .card {
+    flex: 1; display: flex; flex-direction: column; align-items: center;
+    padding: 26px 32px 24px; text-align: center;
+  }
+  .hero { font-size: 46px; line-height: 1; margin-bottom: 10px; }
+  .brand-title { font-size: 19px; font-weight: 700; margin: 0 0 4px; }
+  .version { font-size: 12px; color: var(--sub); margin: 0 0 18px; }
+
+  .status-box {
+    width: 100%; min-height: 118px; border: 1px solid var(--line);
+    border-radius: 12px; background: #fff; padding: 16px 18px;
+    display: flex; flex-direction: column; justify-content: center; gap: 8px;
+  }
+  .status-line { font-size: 14px; font-weight: 600; line-height: 1.5; }
+  .status-line.ok { color: var(--ok); }
+  .status-line.err { color: var(--err); }
+  .status-line.warn { color: var(--warn); }
+  .status-detail { font-size: 12px; color: var(--sub); line-height: 1.6; overflow-wrap: anywhere; }
+  .spinner {
+    width: 20px; height: 20px; margin: 2px auto 0; border-radius: 50%;
+    border: 2px solid var(--brand-soft); border-top-color: var(--brand);
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+  .progress-wrap { width: 100%; margin-top: 4px; }
+  .progress-track {
+    width: 100%; height: 10px; border-radius: 6px; overflow: hidden;
+    background: rgba(0,0,0,.07);
+  }
+  .progress-fill {
+    height: 100%; width: 0; border-radius: 6px;
+    background: linear-gradient(90deg, var(--brand), var(--brand-soft));
+    transition: width .18s ease;
+  }
+  .progress-meta {
+    display: flex; justify-content: space-between; margin-top: 6px;
+    font-size: 11px; color: var(--sub);
+  }
+  .progress-meta .pct { color: var(--brand); font-weight: 700; }
+
+  .actions { width: 100%; display: flex; gap: 10px; margin-top: 18px; }
+  .btn {
+    flex: 1; height: 36px; border-radius: 9px; border: 1px solid var(--line);
+    font-size: 13px; font-weight: 600; cursor: pointer;
+    background: #fff; color: var(--ink); transition: filter .15s ease, background .15s ease;
+  }
+  .btn:hover { filter: brightness(.97); }
+  .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .btn.hidden { display: none; }
+
+  .warn-note {
+    width: 100%; margin-top: 12px; padding: 8px 10px; border-radius: 8px;
+    background: rgba(178,106,0,.08); color: var(--warn);
+    font-size: 11px; line-height: 1.5; text-align: left;
+  }
+  .warn-note.hidden { display: none; }
+  .foot { margin-top: auto; padding-top: 14px; font-size: 10px; color: #a0a0a5; }
+</style>
+</head>
+<body>
+  <div class="titlebar">
+    <span class="logo">🐾</span>
+    <span class="tt">检查更新</span>
+    <span class="spacer"></span>
+    <button class="btn-ico" id="closeBtn" title="关闭 (Esc)">✕</button>
+  </div>
+
+  <div class="card">
+    <div class="hero">🐾</div>
+    <h2 class="brand-title">ClipSense 更新</h2>
+    <p class="version" id="versionLine">v…</p>
+
+    <div class="status-box" id="statusBox" aria-live="polite">
+      <div class="status-line" id="statusLine">正在检查更新…</div>
+      <div class="status-detail" id="statusDetail"></div>
+      <div class="spinner" id="spinner"></div>
+      <div class="progress-wrap hidden" id="progressWrap">
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+        <div class="progress-meta">
+          <span id="progressBytes">0 / 0 MB</span>
+          <span class="pct" id="progressPct">0%</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="warn-note hidden" id="warnNote"></div>
+
+    <div class="actions">
+      <button class="btn hidden" id="secondaryBtn">关闭</button>
+      <button class="btn primary hidden" id="primaryBtn">下载升级</button>
+    </div>
+
+    <div class="foot">检查更新不会修改你的数据 · 安装需你确认</div>
+  </div>
+
+<script>
+(function () {
+  'use strict';
+  const { ipcRenderer } = require('electron');
+
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    version: $('versionLine'), statusLine: $('statusLine'), statusDetail: $('statusDetail'),
+    spinner: $('spinner'), progressWrap: $('progressWrap'), progressFill: $('progressFill'),
+    progressBytes: $('progressBytes'), progressPct: $('progressPct'),
+    warnNote: $('warnNote'), primary: $('primaryBtn'), secondary: $('secondaryBtn'),
+    close: $('closeBtn'),
+  };
+
+  const fmtMB = (bytes) => (Number(bytes || 0) / 1048576).toFixed(1);
+
+  let state = 'checking';       // checking | up-to-date | available | downloading | ready | error | no-asset
+  let pending = null;           // { latestVersion, downloadUrl, htmlUrl }
+  let downloadPath = '';
+
+  function showSpinner(on) { el.spinner.style.display = on ? '' : 'none'; }
+
+  function setStatus(text, detail, kind) {
+    el.statusLine.textContent = text;
+    el.statusLine.className = 'status-line' + (kind ? ' ' + kind : '');
+    el.statusDetail.textContent = detail || '';
+  }
+
+  function showProgress(on) {
+    el.progressWrap.classList.toggle('hidden', !on);
+    if (!on) {
+      el.progressFill.style.width = '0%';
+      el.progressPct.textContent = '0%';
+      el.progressBytes.textContent = '0 / 0 MB';
+    }
+  }
+
+  function setProgress(p) {
+    const pct = Math.max(0, Math.min(100, Number(p.percent) || 0));
+    el.progressFill.style.width = pct + '%';
+    el.progressPct.textContent = Math.round(pct) + '%';
+    el.progressBytes.textContent = fmtMB(p.receivedBytes) + ' / ' + fmtMB(p.totalBytes) + ' MB';
+  }
+
+  function setButtons(primaryText, primaryFn, secondaryText, secondaryFn) {
+    if (primaryText) {
+      el.primary.textContent = primaryText;
+      el.primary.classList.remove('hidden');
+      el.primary.onclick = primaryFn;
+    } else {
+      el.primary.classList.add('hidden');
+      el.primary.onclick = null;
+    }
+    if (secondaryText) {
+      el.secondary.textContent = secondaryText;
+      el.secondary.classList.remove('hidden');
+      el.secondary.onclick = secondaryFn;
+    } else {
+      el.secondary.classList.add('hidden');
+      el.secondary.onclick = null;
+    }
+  }
+
+  function closeWindow() { ipcRenderer.send('update:close'); }
+
+  // 下载进度：主进程按 event.sender 推来，仅本窗口接收
+  ipcRenderer.on('update-download-progress', (_e, p) => {
+    if (state === 'downloading' && p) setProgress(p);
+  });
+
+  async function doCheck() {
+    state = 'checking';
+    showSpinner(true);
+    showProgress(false);
+    el.warnNote.classList.add('hidden');
+    setStatus('正在检查更新…', '正在连接 GitHub Releases');
+    setButtons(null, null, '关闭', closeWindow);
+    try {
+      const r = await ipcRenderer.invoke('update-check');
+      if (!r || r.ok === false) {
+        state = 'error';
+        showSpinner(false);
+        setStatus('检查失败', (r && r.error) || '未知错误，请检查网络后重试', 'err');
+        setButtons('重试', doCheck, '关闭', closeWindow);
+        return;
+      }
+      el.version.textContent = 'v' + (r.currentVersion || '?') + ' · 当前版本';
+      if (!r.hasUpdate) {
+        state = r.reason === 'no-installer-asset' ? 'no-asset' : 'up-to-date';
+        showSpinner(false);
+        if (state === 'no-asset') {
+          setStatus('发现新版本 v' + r.latestVersion, '安装包尚未发布，请稍后重试', 'warn');
+        } else {
+          setStatus('已是最新版本', 'v' + (r.latestVersion || r.currentVersion) + '，无需更新', 'ok');
+        }
+        setButtons('重新检查', doCheck, '关闭', closeWindow);
+        return;
+      }
+
+      pending = { latestVersion: r.latestVersion, downloadUrl: r.downloadUrl, htmlUrl: r.htmlUrl };
+      state = 'available';
+      showSpinner(false);
+      let detail = 'v' + r.currentVersion + ' → v' + r.latestVersion;
+      if (r.degraded) detail += '（降级通道：未获取到更新说明）';
+      setStatus('发现新版本 v' + r.latestVersion, detail, 'ok');
+      setButtons('下载升级 v' + r.latestVersion, doDownload, '关闭', closeWindow);
+    } catch (err) {
+      state = 'error';
+      showSpinner(false);
+      setStatus('检查失败', (err && err.message) || '未知错误', 'err');
+      setButtons('重试', doCheck, '关闭', closeWindow);
+    }
+  }
+
+  async function doDownload() {
+    if (!pending || !pending.downloadUrl) return;
+    state = 'downloading';
+    showSpinner(false);
+    showProgress(true);
+    setProgress({ receivedBytes: 0, totalBytes: 0, percent: 0 });
+    setStatus('正在下载 v' + pending.latestVersion, '下载完成后会请你确认安装', '');
+    setButtons(null, null, '取消', closeWindow);
+    try {
+      const r = await ipcRenderer.invoke('update-download', pending.downloadUrl);
+      if (!r || r.ok === false) {
+        state = 'error';
+        showProgress(false);
+        setStatus('下载失败', (r && r.error) || '未知错误，请重试', 'err');
+        setButtons('重试下载', doDownload, '关闭', closeWindow);
+        return;
+      }
+      downloadPath = r.filePath || '';
+      state = 'ready';
+      showProgress(false);
+      setProgress({ receivedBytes: 0, totalBytes: 0, percent: 0 });
+      setStatus('v' + pending.latestVersion + ' 已下载完成', '安装将关闭 ClipSense，并由安装程序替换为新版本后自动重启', 'ok');
+      // 撤销窗口警告由主进程在开窗时下发
+      if (window.__undoWarning) {
+        el.warnNote.textContent = window.__undoWarning;
+        el.warnNote.classList.remove('hidden');
+      }
+      setButtons('安装并重启', doInstall, '稍后再说', closeWindow);
+    } catch (err) {
+      state = 'error';
+      showProgress(false);
+      setStatus('下载失败', (err && err.message) || '未知错误', 'err');
+      setButtons('重试下载', doDownload, '关闭', closeWindow);
+    }
+  }
+
+  function doInstall() {
+    if (!downloadPath) return;
+    if (!window.confirm('确定现在安装并重启 ClipSense 吗？\n安装期间应用会关闭。')) return;
+    el.primary.disabled = true;
+    setStatus('正在启动安装程序…', '应用即将关闭', '');
+    ipcRenderer.invoke('update-install', downloadPath).then((r) => {
+      if (r && r.ok === false) {
+        el.primary.disabled = false;
+        state = 'error';
+        setStatus('安装启动失败', r.error || '未知错误', 'err');
+      }
+    }).catch((err) => {
+      el.primary.disabled = false;
+      state = 'error';
+      setStatus('安装启动失败', (err && err.message) || '未知错误', 'err');
+    });
+  }
+
+  el.close.addEventListener('click', closeWindow);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); closeWindow(); }
+  });
+
+  // 开窗即自动检查；版本与撤销警告由主进程注入
+  ipcRenderer.invoke('update:init').then((info) => {
+    if (info && typeof info === 'object') {
+      if (info.currentVersion) el.version.textContent = 'v' + info.currentVersion + ' · 当前版本';
+      window.__undoWarning = info.undoWarning || '';
+    }
+    doCheck();
+  }).catch(() => doCheck());
+})();
+</script>
+</body>
+</html>
