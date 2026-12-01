@@ -138,21 +138,25 @@ jobs:
           NODE
 
       # 原生模块架构隔离（mac 双架构关键）：
-      # macos-latest 是 arm64 运行器，npm ci 只会装 @koromix/koffi-darwin-arm64。
-      # electron-builder 打 x64 包时复用同一份 node_modules，于是 x64 App 里被塞进
-      # arm64 的 koffi.node —— asarUnpack 后随包分发，Intel Mac 上一启动就
-      # "incompatible architecture" 崩溃。两个架构各装各的，互不残留。
+      # npm ci 依 package-lock 把 koffi 全平台 binding 都装进 node_modules（顶层、
+      # .koffi-* 暂存、嵌套位置都有），单删顶层 @koromix/koffi-darwin-x64 不彻底：
+      # 上一次构建就因此把 x86_64 的 koffi.node 打进了 arm64 包，触发 Verify 失败。
+      # 这里按 file 实测架构逐个删，只保留目标架构的 .node，打包前 node_modules 纯净。
       - name: Install koffi native binding (arm64)
         shell: bash
         run: |
           set -euo pipefail
           npm install --no-save --no-audit --no-fund --force @koromix/koffi-darwin-arm64@3.1.6
-          rm -rf node_modules/@koromix/koffi-darwin-x64
-          node -e "
-            const fs = require('node:fs');
-            const f = 'node_modules/@koromix/koffi-darwin-arm64/darwin_arm64/koffi.node';
-            if (!fs.existsSync(f)) throw new Error('缺少 arm64 koffi.node: ' + f);
-          "
+          keep=0
+          while IFS= read -r f; do
+            desc=$(file -b "$f")
+            case "$desc" in
+              *arm64*) keep=$((keep+1)); echo "keep  : $desc <- ${f##*/node_modules/}" ;;
+              *) echo "remove: $desc <- ${f##*/node_modules/}"; rm -f "$f" ;;
+            esac
+          done < <(find node_modules -type f -name 'koffi.node')
+          echo "arm64 koffi.node kept=$keep"
+          [ "$keep" -gt 0 ] || { echo "::error::arm64 koffi.node 缺失"; exit 1; }
 
       - name: Build Electron app (macOS arm64)
         shell: bash
@@ -166,12 +170,17 @@ jobs:
           set -euo pipefail
           # --force 必需：arm64 运行器装 x64 包会触发 EBADPLATFORM（cpu 不匹配）被拒
           npm install --no-save --no-audit --no-fund --force @koromix/koffi-darwin-x64@3.1.6
-          rm -rf node_modules/@koromix/koffi-darwin-arm64
-          node -e "
-            const fs = require('node:fs');
-            const f = 'node_modules/@koromix/koffi-darwin-x64/darwin_x64/koffi.node';
-            if (!fs.existsSync(f)) throw new Error('缺少 x64 koffi.node: ' + f);
-          "
+          # 同 arm64 分支：按实测架构清理，只留 x86_64，杜绝 arm64 binding 混入 x64 包
+          keep=0
+          while IFS= read -r f; do
+            desc=$(file -b "$f")
+            case "$desc" in
+              *x86_64*) keep=$((keep+1)); echo "keep  : $desc <- ${f##*/node_modules/}" ;;
+              *) echo "remove: $desc <- ${f##*/node_modules/}"; rm -f "$f" ;;
+            esac
+          done < <(find node_modules -type f -name 'koffi.node')
+          echo "x86_64 koffi.node kept=$keep"
+          [ "$keep" -gt 0 ] || { echo "::error::x86_64 koffi.node 缺失"; exit 1; }
 
       - name: Build Electron app (macOS x64)
         shell: bash
@@ -197,7 +206,7 @@ jobs:
               count=$((count + 1))
               echo "ffi : $(file -b "$n" | cut -d, -f1-2) <- ${n##*/node_modules/}"
               file -b "$n" | grep -q "$want" || {
-                echo "::error::$n 架构不是 $want（跨架构打包）"
+                echo "::error::$n 架构不是 ${want}（跨架构打包）"
                 exit 1
               }
             done < <(find "$app" -name 'koffi.node')
