@@ -2150,12 +2150,17 @@ body.mod-pass .hint {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
   cursor: pointer;
   user-select: none;
-  transition: transform 0.35s cubic-bezier(0.34, 1.5, 0.64, 1), box-shadow 0.25s ease;
+  /* 2026-12-02 抖动修复：transform 只由 .tapped animation 独占，不再叠加 transition
+     （原 transition:transform 与 animation 抢同一属性，动画结束后二次回弹）。 */
+  transition: box-shadow 0.25s ease;
 }
 .view-switch:hover { box-shadow: 0 2px 12px color-mix(in srgb, var(--accent) 35%, transparent), inset 0 1px 0 rgba(255,255,255,.16); }
-.view-switch:active { transform: scale(0.94); }
-.view-switch.tapped { animation: view-switch-pop 0.4s cubic-bezier(0.34, 1.5, 0.64, 1); }
-@keyframes view-switch-pop { 0% { transform: scale(1); } 45% { transform: scale(1.08); } 100% { transform: scale(1); } }
+/* 按压反馈改用亮度：避免 :active 的 scale 与 tapped 动画在同一 transform 上打架 */
+.view-switch:active { filter: brightness(0.92); }
+/* 弹跳峰值 1.08→1.04、过冲曲线→温和 ease-out：实测原 y2=1.5 把 scale 冲到 1.086
+   （视觉宽度 +8.6%）再 undershoot 到 0.9936，一胀一缩即用户所见的抖动；收敛后平滑无过冲。 */
+.view-switch.tapped { animation: view-switch-pop 0.32s cubic-bezier(0.22, 0.8, 0.28, 1); }
+@keyframes view-switch-pop { 0% { transform: scale(1); } 45% { transform: scale(1.04); } 100% { transform: scale(1); } }
 .view-switch-label { white-space: nowrap; font-weight: 600; }
 /* 状态点：数量由 VIEWS 配置动态生成；白色指示块滑到当前点 */
 .view-dots { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 12px; }
@@ -2171,27 +2176,41 @@ body.mod-pass .hint {
   box-shadow: 0 0 6px rgba(255,255,255,0.7); pointer-events: none;
   transition: transform 0.36s cubic-bezier(0.34, 1.35, 0.64, 1);
 }
-/* 左右滑动转场：旧内容 ghost 覆盖层滑出，露出下面从反方向滑入的新内容；只动 transform / opacity */
+/* 左右滑动转场：旧内容 ghost 覆盖层滑出，露出下面从反方向滑入的新内容；只动 transform / opacity。
+   2026-12-02 首切修复：原 ghost 以 opacity:1 旧快照盖满 #list（实测前 100ms 仍 0.42，
+   待办仅 0.05），用户看到「切了还是剪贴板」。改为新内容全程不透明（只滑入不淡入），
+   ghost 半透明起步并加速淡出，首帧即透出新视图；400ms 后 JS 摘除节点不受影响。 */
 #list { position: relative; } /* ghost 的定位上下文：absolute inset:0 覆盖当前可见列表 */
-.list.view-enter-right > :not(.view-ghost) { animation: view-ghost-in-right 0.38s cubic-bezier(0.22, 0.8, 0.28, 1) both; }
-.list.view-enter-left > :not(.view-ghost) { animation: view-ghost-in-left 0.38s cubic-bezier(0.22, 0.8, 0.28, 1) both; }
-@keyframes view-ghost-in-right { from { transform: translateX(38%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
-@keyframes view-ghost-in-left  { from { transform: translateX(-38%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+.list.view-enter-right > :not(.view-ghost) { animation: view-ghost-in-right 0.28s cubic-bezier(0.22, 0.8, 0.28, 1) both; }
+.list.view-enter-left > :not(.view-ghost) { animation: view-ghost-in-left 0.28s cubic-bezier(0.22, 0.8, 0.28, 1) both; }
+/* 新内容不再 opacity:0→1：首帧就完全可见，避免与半透明 ghost 叠加成「看不清/像没切」 */
+@keyframes view-ghost-in-right { from { transform: translateX(38%); } to { transform: translateX(0); } }
+@keyframes view-ghost-in-left  { from { transform: translateX(-38%); } to { transform: translateX(0); } }
 .view-ghost {
   position: absolute; inset: 0; z-index: 3;
   pointer-events: none; overflow: hidden;
+  /* 2026-12-02 首切加固：基础态即不可见。ghost 只在滑出动画运行期间由关键帧给出
+     0.4→0 的不透明度；动画未运行/被禁/卡顿（旧构建 reduced-motion、合成器繁忙、
+     窗口刚显示首帧）时不再以默认 opacity:1 盖住新视图——「切了还是剪贴板」
+     的兜底根因。动画运行时关键帧值完全接管，转场观感不变。 */
+  opacity: 0;
 }
-.view-ghost.out-left  { animation: view-slide-out-left 0.34s cubic-bezier(0.4, 0, 0.2, 1) forwards; }
-.view-ghost.out-right { animation: view-slide-out-right 0.34s cubic-bezier(0.4, 0, 0.2, 1) forwards; }
-@keyframes view-slide-out-left  { from { transform: translateX(0); opacity: 1; } to { transform: translateX(-38%); opacity: 0; } }
-@keyframes view-slide-out-right { from { transform: translateX(0); opacity: 1; } to { transform: translateX(38%); opacity: 0; } }
-/* 系统减弱动效：滑动与弹跳全部关闭，状态切换仍然即时生效 */
+.view-ghost.out-left  { animation: view-slide-out-left 0.2s cubic-bezier(0.4, 0, 0.2, 1) forwards; }
+.view-ghost.out-right { animation: view-slide-out-right 0.2s cubic-bezier(0.4, 0, 0.2, 1) forwards; }
+/* ghost 从 0.4 半透明起步（原 1.0 不透明快照），0.2s 淡出（原 0.34s）：新视图首帧即透出 */
+@keyframes view-slide-out-left  { from { transform: translateX(0); opacity: 0.4; } to { transform: translateX(-38%); opacity: 0; } }
+@keyframes view-slide-out-right { from { transform: translateX(0); opacity: 0.4; } to { transform: translateX(38%); opacity: 0; } }
+/* 系统减弱动效：滑动与弹跳全部关闭，状态切换仍然即时生效。
+   ghost 必须显式隐藏——animation:none 会让它停在默认 opacity，反而全程盖住新内容。 */
 @media (prefers-reduced-motion: reduce) {
   .view-switch, .view-switch.tapped, .view-dot, .view-dot-ink,
-  .list.view-enter-right > :not(.view-ghost), .list.view-enter-left > :not(.view-ghost),
-  .view-ghost.out-left, .view-ghost.out-right {
+  .list.view-enter-right > :not(.view-ghost), .list.view-enter-left > :not(.view-ghost) {
     transition: none !important;
     animation: none !important;
+  }
+  .view-ghost.out-left, .view-ghost.out-right {
+    animation: none !important;
+    opacity: 0 !important;
   }
 }
 .todo-tab-count {
@@ -2349,6 +2368,50 @@ body.mod-pass .hint {
   flex: 0 0 auto;
 }
 .todo-row-undo:hover { text-decoration: underline; }
+
+/* ---------- 待办行内编辑态（2026-12-02 待办支持编辑，输入样式对齐确认卡片） ---------- */
+.todo-row.editing { flex-direction: column; align-items: stretch; gap: 8px; }
+.todo-edit-form { display: flex; flex-direction: column; gap: 8px; }
+.todo-edit-title,
+.todo-edit-due {
+  width: 100%;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 6px;
+  padding: 6px 8px;
+  outline: none;
+}
+.todo-edit-title:focus, .todo-edit-due:focus { border-color: var(--accent-hover); box-shadow: 0 0 0 2px var(--accent-soft); }
+.todo-edit-priority { display: flex; gap: 6px; }
+.todo-edit-pr-btn {
+  font: inherit;
+  font-size: 10.5px;
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--todo-line);
+  border-radius: 5px;
+  padding: 2px 8px;
+  min-height: 20px;
+  cursor: pointer;
+}
+.todo-edit-pr-btn.active { color: var(--text); border-color: var(--accent-hover); background: var(--accent-soft); }
+.todo-edit-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.todo-edit-save,
+.todo-edit-cancel {
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  border-radius: 5px;
+  padding: 3px 10px;
+  min-height: 20px;
+}
+.todo-edit-save { color: #fff; background: var(--accent); border: 1px solid var(--accent); }
+.todo-edit-save:disabled { opacity: 0.45; cursor: not-allowed; }
+.todo-edit-cancel { color: var(--muted); background: none; border: 1px solid var(--todo-line); }
+.todo-edit-cancel:hover { color: var(--text); }
 
 /* ---------- 确认卡片 overlay（demo .overlay / .confirm） ---------- */
 /* 特异性 (1,2,0) 压过上方 `#app > :not(...)` 的 (1,1,0)，避免弹层被列表条目盖住 */
@@ -2838,14 +2901,19 @@ body.mod-pass .hint {
   line-height: 15px;
 }
 
-/* actions 悬浮定位：不再常驻占 24px 行高（demo 卡片紧凑的关键差异） */
+/* actions 归入 meta 行右侧（2026-12-02 用户拍板）：时间/标签那一行本就靠右下留白，
+   按钮随该行靠右排列即可——正文完全不参与布局，既不会像右上角浮层那样压字，
+   也不必像常驻留白那样吃掉半张卡片。hover 只切 opacity，零几何变化。 */
 .list .item .actions {
-  position: absolute;
-  right: 8px;
-  top: 7px;
+  margin-left: auto;
+  flex: 0 0 auto;
   opacity: 0;
   pointer-events: none;
-  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: nowrap;
   transition: opacity 0.12s ease;
 }
 .list .item:hover .actions,

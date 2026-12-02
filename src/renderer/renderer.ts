@@ -715,7 +715,7 @@ function renderHistory(
       // 2) 自动识别候选：meta 行尾插「✦ 转待办」徽标 + 条目内询问条
       const todoApi = (window as unknown as {
         __clipSenseTodoUtils?: {
-          isAutoCandidate?: (item: { tags?: string[]; todo?: unknown; type?: string }) => boolean;
+          isAutoCandidate?: (item: { tags?: string[]; todo?: unknown; type?: string; text?: string; semanticScore?: number }) => boolean;
         };
       }).__clipSenseTodoUtils;
       const ignored = ctx.ignoredTodoIds && ctx.ignoredTodoIds.has(item.id);
@@ -910,7 +910,7 @@ function renderHistory(
           });
           cf.appendChild(ok);
           cf.appendChild(cancel);
-          div.insertBefore(cf, actions);
+          div.appendChild(cf);
         });
       } else {
         manualTodoBtn.setAttribute('data-todo-add', '');
@@ -938,7 +938,9 @@ function renderHistory(
     }
     div.appendChild(meta);
     if (autoTodoHint) div.appendChild(autoTodoHint);
-    div.appendChild(actions);
+    // 操作区归入 meta 行（2026-12-02）：跟时间/标签同一行靠右，正文零遮挡、零预留。
+    // 敏感条目二次确认条仍挂 item 根节点（见上方 div.appendChild(cf)），不受影响。
+    meta.appendChild(actions);
 
     // 文件预览卡锚点（2026-11-30）：预览卡挂载位（展开时插在 actions 之后）；
     // 无条件创建空锚点，保证预览态恢复与 toggle 寻址稳定

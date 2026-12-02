@@ -108,9 +108,10 @@ describe('筛选浮层语义', () => {
 });
 
 describe('列表 item 视觉对齐 demo', () => {
-  test('actions 悬浮定位，不再常驻行高把卡片撑厚', () => {
-    const block = css.slice(css.indexOf('.list .item .actions {'), css.indexOf('.list .item .actions {') + 240);
-    assert.match(block, /position:\s*absolute/);
+  test('actions 归入 meta 行右侧，不额外占一行、不压正文', () => {
+    const start = css.indexOf('.list .item .actions {');
+    const block = css.slice(start, css.indexOf('}', start));
+    assert.match(block, /margin-left:\s*auto/);
     assert.match(block, /opacity:\s*0/);
     assert.match(block, /pointer-events:\s*none/);
     assert.match(css, /\.list \.item:hover \.actions/);

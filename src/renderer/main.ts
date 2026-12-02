@@ -35,7 +35,7 @@ interface MainTodoData {
 interface TodoUtilsApi {
   parseTodo: (text: string) => MainTodoData;
   nonEmptyLines: (text: string) => string[];
-  isAutoCandidate: (item: { tags?: string[]; todo?: unknown; type?: string }) => boolean;
+  isAutoCandidate: (item: { tags?: string[]; todo?: unknown; type?: string; text?: string; semanticScore?: number }) => boolean;
   plainTitle: (text: string) => string;
 }
 
@@ -246,6 +246,7 @@ const ignoredTodoIds = new Set<string>(); // D1-B：逐条忽略（会话内存�
 let confirmCtx: TodoConfirmCtx | null = null;
 let confirmOpen = false; // 显式开合状态（不依赖 DOM stub 的 hidden 属性）
 let highlightTodoId: string | null = null; // 确认后从 toast 跳转 tab 时高亮
+let editingTodoId: string | null = null; // 行内编辑中的待办 id（2026-12-02 待办支持编辑）
 
 function getTodoUtils(): TodoUtilsApi | null {
   const api = (window as unknown as { __clipSenseTodoUtils?: Partial<TodoUtilsApi> }).__clipSenseTodoUtils;
@@ -321,6 +322,11 @@ function switchPanel(panel: ViewId, dir: 1 | -1 = 1): void {
   const ghost = document.createElement('div');
   ghost.className = 'view-ghost ' + (dir > 0 ? 'out-left' : 'out-right');
   ghost.innerHTML = oldHtml;
+  // （2026-12-02）首切必现修复·载体端净化：旧剪贴板快照内的分页哨兵 [data-load-more]
+  // 不得随 ghost 存活——切视图清空 innerHTML 会使 scrollTop 钳制回 0（或触控板惯性），
+  // 异步派发的 scroll 落在 ghost 400ms 存活窗内时，listEl.scroll 自动加载会代点快照哨兵，
+  // 绕过 renderActiveList，待办视图被整页覆盖（ghost 仅视觉快照，剥离哨兵无观感影响）。
+  ghost.querySelectorAll('[data-load-more]').forEach((n) => n.remove());
   listEl.appendChild(ghost);
   // 新内容从反方向滑入（ghost 绝对定位盖在上层滑走，露出下面滑入的新内容）
   listEl.classList.remove('view-enter-right', 'view-enter-left');
@@ -342,6 +348,9 @@ function renderTodoList(): void {
   todoTabCountEl.textContent = String(pending.length);
   todoTabCountEl.classList.toggle('zero', pending.length === 0);
 
+  // 编辑态输入保留（2026-12-02）：重绘前读当前编辑表单实时输入作预填，推送重绘不丢输入；条目已删除则退出编辑态
+  const editDraft = readTodoEditDraft(todos);
+
   if (!todos.length) {
     listEl.innerHTML = '<div class="empty">还没有待办 · 在剪贴板条目上点「✦ 转待办」开始</div>';
     return;
@@ -350,6 +359,8 @@ function renderTodoList(): void {
   const build = (item: MainHistoryItem): HTMLElement => {
     const el = document.createElement('div');
     el.className = 'todo-row' + (item.todo!.completed ? ' done' : '') + (highlightTodoId === item.id ? ' highlight' : '');
+    // 行内编辑态（2026-12-02 待办支持编辑）：该行整体替换为编辑表单，不弹层
+    if (editingTodoId === item.id) return buildTodoEditRow(item, el, editDraft);
     const check = document.createElement('button');
     check.className = 'todo-check' + (item.todo!.completed ? ' done' : '');
     check.type = 'button';
@@ -369,6 +380,12 @@ function renderTodoList(): void {
     meta.textContent = bits.join(' · ');
     body.appendChild(title);
     if (bits.length) body.appendChild(meta);
+    const edit = document.createElement('button');
+    edit.className = 'todo-row-undo todo-row-edit';
+    edit.type = 'button';
+    edit.textContent = '编辑';
+    edit.title = '编辑待办内容';
+    edit.addEventListener('click', (e) => { e.stopPropagation(); editingTodoId = item.id; renderTodoList(); });
     const undo = document.createElement('button');
     undo.className = 'todo-row-undo';
     undo.type = 'button';
@@ -377,6 +394,7 @@ function renderTodoList(): void {
     undo.addEventListener('click', (e) => { e.stopPropagation(); void onUndoConvert(item); });
     el.appendChild(check);
     el.appendChild(body);
+    el.appendChild(edit);
     el.appendChild(undo);
     return el;
   };
@@ -395,6 +413,135 @@ function renderTodoList(): void {
     done.forEach(i => listEl.appendChild(build(i)));
   }
   highlightTodoId = null;
+}
+
+/** 读取当前 DOM 编辑表单的实时输入作为重绘预填草稿（2026-12-02）：
+ *  编辑中条目仍在待办列表时返回 {title,dueText,priority}（实时输入 > 条目保存值），推送重绘不丢输入；
+ *  条目已删除/转回普通条目时退出编辑态并返回 null（同 id 条目重现也不再回编辑态）；
+ *  表单不在 DOM（如切视图后）返回 null，按条目保存值预填。 */
+function readTodoEditDraft(todos: MainHistoryItem[]): { title: string; dueText: string; priority: MainTodoData['priority'] } | null {
+  if (!editingTodoId) return null;
+  const editingItem = todos.find((i) => i.id === editingTodoId);
+  if (!editingItem) {
+    editingTodoId = null; // 条目已删除/已撤销转换：退出编辑态（同 id 条目重现也不再回编辑态）
+    return null;
+  }
+  const row = listEl.querySelector('.editing');
+  if (!row) return null;
+  const titleInput = row.querySelector('.todo-edit-title') as HTMLInputElement | null;
+  const dueInput = row.querySelector('.todo-edit-due') as HTMLInputElement | null;
+  const prBtns = Array.from(row.querySelectorAll('.todo-edit-pr-btn')) as HTMLButtonElement[];
+  const pr = prBtns.find((b) => b.classList.contains('active'))?.dataset.priority;
+  return {
+    title: titleInput ? titleInput.value : editingItem.todo!.title,
+    dueText: dueInput ? dueInput.value : (editingItem.todo!.dueText || ''),
+    priority: pr === 'low' || pr === 'medium' || pr === 'high' ? pr : editingItem.todo!.priority,
+  };
+}
+
+/** 行内编辑态行（2026-12-02 待办支持编辑）：title / priority / dueText 可改，其余字段原值保留。
+ *  draft（2026-12-02）：重绘保留编辑输入时传入的实时草稿（实时输入 > 条目保存值），不传则按保存值预填 */
+function buildTodoEditRow(
+  item: MainHistoryItem,
+  el: HTMLElement,
+  draft?: { title: string; dueText: string; priority: MainTodoData['priority'] } | null,
+): HTMLElement {
+  const t = item.todo!;
+  el.classList.add('editing');
+  const form = document.createElement('div');
+  form.className = 'todo-edit-form';
+  const titleInput = document.createElement('input') as HTMLInputElement;
+  titleInput.className = 'todo-edit-title';
+  titleInput.value = draft ? draft.title : t.title;
+  titleInput.placeholder = '待办标题';
+  const dueInput = document.createElement('input') as HTMLInputElement;
+  dueInput.className = 'todo-edit-due';
+  dueInput.value = draft ? draft.dueText : (t.dueText || '');
+  dueInput.placeholder = '截止时间，如「明天 下午3点」，可留空';
+  const picks = document.createElement('div');
+  picks.className = 'todo-edit-priority';
+  let priority = draft ? draft.priority : t.priority;
+  const prBtns: HTMLButtonElement[] = [];
+  for (const p of ['low', 'medium', 'high'] as const) {
+    const b = document.createElement('button') as HTMLButtonElement;
+    b.type = 'button';
+    b.className = 'todo-edit-pr-btn' + (p === priority ? ' active' : '');
+    b.dataset.priority = p;
+    b.textContent = p === 'low' ? '低' : p === 'medium' ? '中' : '高';
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      priority = p;
+      prBtns.forEach(x => x.classList.toggle('active', x === b));
+    });
+    prBtns.push(b);
+    picks.appendChild(b);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'todo-edit-actions';
+  const save = document.createElement('button') as HTMLButtonElement;
+  save.type = 'button';
+  save.className = 'todo-edit-save';
+  save.textContent = '保存';
+  const cancel = document.createElement('button') as HTMLButtonElement;
+  cancel.type = 'button';
+  cancel.className = 'todo-edit-cancel';
+  cancel.textContent = '取消';
+  // 空 title 禁用保存（2026-12-02）：不弹 toast，输入非空即恢复
+  const syncSaveDisabled = () => { save.disabled = titleInput.value.trim().length === 0; };
+  titleInput.addEventListener('input', syncSaveDisabled);
+  syncSaveDisabled();
+  const onSave = () => void saveTodoEdit(item, titleInput, dueInput, priority);
+  const onCancel = () => { editingTodoId = null; renderTodoList(); };
+  save.addEventListener('click', (e) => { e.stopPropagation(); onSave(); });
+  cancel.addEventListener('click', (e) => { e.stopPropagation(); onCancel(); });
+  // Enter 保存 / Esc 取消（编辑态输入框内，2026-12-02）
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Enter') { e.preventDefault(); if (titleInput.value.trim()) onSave(); }
+    else if (e.key === 'Escape') { e.stopPropagation(); onCancel(); }
+  };
+  titleInput.addEventListener('keydown', onKey);
+  dueInput.addEventListener('keydown', onKey);
+  actions.appendChild(save);
+  actions.appendChild(cancel);
+  form.appendChild(titleInput);
+  form.appendChild(picks);
+  form.appendChild(dueInput);
+  form.appendChild(actions);
+  el.appendChild(form);
+  setTimeout(() => titleInput.focus(), 0);
+  return el;
+}
+
+/** 保存行内编辑（2026-12-02）：合成完整 todo（completed / createdAt / tags / sourceLine 原值保留）全量覆写 */
+async function saveTodoEdit(
+  item: MainHistoryItem,
+  titleInput: HTMLInputElement,
+  dueInput: HTMLInputElement,
+  priority: MainTodoData['priority'],
+): Promise<void> {
+  const title = titleInput.value.trim();
+  if (!title) return; // 空标题：保存按钮已禁用，此处兕底
+  const dueText = dueInput.value.trim();
+  // dueLabel 沿用转待办 parseTodo 的推导口径（渲染层复用同一函数，保证展示一致）
+  let outDueText = dueText;
+  let outDueLabel = '';
+  const utils = getTodoUtils();
+  if (utils) {
+    const parsed = utils.parseTodo(dueText);
+    outDueText = parsed.dueText || dueText;
+    outDueLabel = parsed.dueLabel;
+  } else {
+    outDueLabel = dueText; // utils 不可用时兕底：原样作展示标签
+  }
+  const todo: MainTodoData = { ...item.todo!, title, priority, dueText: outDueText, dueLabel: outDueLabel };
+  const r = await window.clipboardAPI.setItemTodo(item.id, todo);
+  if (!r || r.ok === false) {
+    showToast(r && r.error ? r.error : '保存失败');
+    return;
+  }
+  editingTodoId = null;
+  await refresh();
+  if (activePanel === 'todo') renderTodoList();
 }
 
 // ========== 标签搜索（2026-09-11，[ClipSense] 标签搜索支持） ==========
@@ -1592,6 +1739,10 @@ document.addEventListener('pointerdown', (e) => {
 // （与 searchBtn pointerdown preventDefault 同款模式，blur 根本不发生），
 // 收起由上方 click-outside 处理器在条目处理器之后执行（冒泡时序天然正确）。
 listEl.addEventListener('mousedown', (e) => {
+  // 行内编辑表单放行（2026-12-02 待办支持编辑）：输入框需要原生光标/文本选择，
+  // 不能被夺焦遮蔽 preventDefault 拦截；其余区域维持防 blur 原行为
+  const mdTarget = e.target as HTMLElement | null;
+  if (mdTarget && mdTarget.closest && mdTarget.closest('.todo-edit-form')) return;
   e.preventDefault();
 });
 
@@ -1659,7 +1810,15 @@ listEl.addEventListener('scroll', () => {
   // 分页自动加载（R1）：滚到距底 120px 且存在哨兵时追加下一批（renderer.ts 导出钩子）
   const nearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120;
   const sentinel = listEl.querySelector<HTMLElement>('[data-load-more]');
-  if (nearBottom && sentinel) sentinel.click(); // 复用「加载更多」委托路径（renderer.ts 内 pageRendered 累加）
+  // （2026-12-02）首切必现修复·触发端守卫：自动加载是剪贴板视图专属行为，须同时满足
+  // ① activePanel==='clipboard'（待办等非剪贴板视图不消费剪贴板分页游标）；
+  // ② 哨兵不在转场 ghost 快照内（.view-ghost 是旧视图快照，代点=按旧剪贴板数据整页重绘）。
+  // 首切时序：剪贴板列表被下滑过（scrollTop>0）→ 切待办清空 innerHTML → scrollTop 钳制
+  // 异步派发 scroll 事件，恰落在 ghost 存活窗内且 nearBottom 恒真（待办列表矮）→ 守卫缺
+  // 任何一条都会复现「切到待办被剪贴板覆盖」。
+  if (nearBottom && sentinel && activePanel === 'clipboard' && !sentinel.closest('.view-ghost')) {
+    sentinel.click(); // 复用「加载更多」委托路径（renderer.ts 内 pageRendered 累加）
+  }
 }, { passive: true });
 
 // 列表内容重建（历史更新/搜索/标签筛选）改变 scrollHeight → 重算环进度；
