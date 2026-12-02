@@ -6,9 +6,10 @@
      可点项带 action id，点击经 tray-menu:action 回传主进程查表执行原 click 逻辑（零重写）。
      2026-11-27 D 形态分段控件（小M 拍板，archive/托盘菜单D形态-2026-11-30/原始demo/tray-menu-ux-demos.html demoD 验收后实装）：
      一二级交互改为分段控件切层 —— 卡片单列 flex column（内容区 view 在上、分段条 seg 钉底），
-     段条 5 段（菜单/透明度/界面/桌宠/系统）+ 退出动作键（11-30 小M：点即退出，非导航层）；悬停 300ms 预览（previewKey，不锁定）、
+     段条 5 段（菜单/透明度/界面/桌宠/系统）+ 退出动作键（11-30 小M：点即退出，非导航层；带 confirm 的
+     退出改为切到菜单层、由退出行走就地确认条后回传，2026-12-02 收尾 F3 更新为现状描述）；悬停 300ms 预览（previewKey，不锁定）、
      进入内容区升格锁定（previewKey→pinnedKey）、离开 250ms 回弹锁定层、点击直接锁定；
-     键盘 ←→ 循环切层锁定 + 焦点跟随、Escape 回菜单层（已是菜单层才关窗）。
+     键盘 ←→ 循环切层锁定 + 焦点跟随、Esc 任何层直接关窗。
      窗口仍底边锚定托盘（主进程 _computeTrayPopupRect 不改）→ 段条屏幕位置恒定；
      高度随内容自然生长，长列表在 view 内部滚动，段条钉底不随滚、且 overflow-x:auto
      预留横向扩展（滚动条 height:0 隐藏）。渲染后实测内容尺寸经 tray-menu:resize 回传
@@ -22,6 +23,15 @@
   :root {
     --brand: #6c5ce7; --brand-soft: #a29bfe; --ink: #1c1c1e; --sub: #6e6e73;
     --line: rgba(0,0,0,.07); --hover: rgba(0,0,0,.05); --pattern-color: rgba(162,155,254,.24); --radius: 12px;
+    /* 危险红（2026-12-02 unslop V4）：此前两套红并存（退出键悬停/待确认、确认条边框与底
+       用一套偏亮的砖红；确认标题/确认按钮用 #b8372a），统一成一个变量。取偏深的一档：作文字压在卡片
+       底色上 5.6:1、压在 5% 红底确认条上 5.2:1、压在 8% 红底退出键悬停上 4.9:1，白字压
+       实底 5.8:1，全部 ≥4.5:1。--danger-hover 只给确认按钮悬停（比静态档按同比例加深），
+       保住悬停反馈不与静态态同色。 */
+    --danger: #b8372a; --danger-hover: #a23025;
+    /* 箭头令牌（2026-12-02 unslop V5）：折叠箭头 / 子菜单行尾箭头 / 页内下拉箭头共用
+       同一尺寸与线宽，三处不再各写一套 5px/1px。 */
+    --chev: 5px; --chev-line: 1px;
     /* --hover 默认中性灰：themeVars 换肤时被覆写为品牌色 9% 浅底（写死默认紫会在
        换肤前首帧/未配置时残留旧色）。--pattern-color 仅为 CSS 静态回退值，
        themeVars 每次都会覆写，实际渲染始终跟随主题。 */
@@ -43,7 +53,10 @@
         由 270 收敛到 254，与 BrowserWindow 实际宽一致，消除 16px 偏差。 */
   html, body { background: transparent; overflow: hidden; }
   body {
-    margin: 0; padding: 6px;
+    /* 4px 网格（2026-12-02 unslop V1）：6px 不在网格上，收到 4px；卡片每侧宽 2px，
+       220px 窗口里段键 / 色板 / 刻度更宽松（V8）。12px 圆角的卡片四角外扩仅 3.5px，
+       4px 边距仍不裁角。 */
+    margin: 0; padding: 4px;
     /* D 形态（2026-11-27）：单列布局 —— 窗口内只有一张卡片，无并排面板。
        width:auto（块级默认填满视口，2026-11-28 滚动条修复：max-content + 8px
        padding 曾使 body 270 > 视口 254，恒定 16px 隐性横向溢出）。
@@ -78,7 +91,7 @@
     border-radius: var(--radius);
     /* 去掉投影：透明无边框浮窗下 box-shadow 被窗口边界裁切，
        只剩卡片外侧一圈半透明暗边（看起来像糊了一层框）。 */
-    padding: 5px;
+    padding: 4px;
     /* ① 分段控件钉底（D 形态）：卡片 flex column，内容区 view 在上（order:1）、
        分段条 seg 在下（order:2）；窗口底边锚定托盘不变 → 段条屏幕位置恒定。
        卡片宽度按 demoD 口径 254px（5 段 icon+label 纵排不折行）。 */
@@ -116,7 +129,9 @@
        11-30 小M「退出段不搞笑」：退出不再占导航段位，改为段条末端的直接动作键
        （菜单/透明度/界面/桌宠/系统 5 段 + 退出键）；auto-fit 保留供未来加段自适应。 */
     display: grid; grid-template-columns: repeat(auto-fit, minmax(30px, 1fr)); gap: 2px;
-    padding: 3px 1px 2px; margin-top: 3px;
+    /* 4px 网格（2026-12-02 unslop V1）：分隔线上下各 4px，横向 padding 归零让段键
+       与卡片内容区左右缘对齐（下方按钮自身 padding 给可点区）。 */
+    padding: 4px 0 0; margin-top: 4px;
     border-top: 1px solid var(--line);
     overflow-x: auto; overflow-y: hidden;
   }
@@ -125,14 +140,19 @@
     /* ⑦ icon+label 纵排 10px：段位标签小字，图标 14px 跟组图标同集；
        min-width 防挤压（6 段均分 254px 卡宽 ≈38px/段，44px 下限触发横向滚而不是压碎） */
     display: flex; flex-direction: column; align-items: center; gap: 2px;
-    min-width: 30px; padding: 5px 0 4px; border: none; background: none; border-radius: 7px;
-    font-size: 10px; color: var(--sub); cursor: pointer; transition: all .13s ease;
+    min-width: 30px; padding: 4px 0; border: none; background: none; border-radius: 4px;
+    font-size: 10px; color: var(--sub); cursor: pointer;
+    /* 具名过渡（2026-12-02 收尾 F4，unslop 动效纪律）：transition: all 会把无关属性也拉进
+       过渡（预览态 box-shadow 之外还有布局属性），只过渡颜色 / 背景两个实际变化的表面属性；
+       一条缓动曲线，短时长不变。 */
+    transition: color .13s ease, background-color .13s ease;
   }
   .tm-seg button svg { width: 14px; height: 14px; }
   .tm-seg button:hover { background: var(--hover); color: var(--ink); }
   /* ④ active（实底 accent-soft）只属锁定层；preview（描边 inset brand）属预览层，
      syncSegStates() 统一同步，两态互斥不混用 */
-  .tm-seg button.active { background: var(--accent-soft); color: var(--brand); font-weight: 600; }
+  /* 层级靠浅底 + 主题色表达（2026-12-02 unslop V2），不再叠 600 字重 */
+  .tm-seg button.active { background: var(--accent-soft); color: var(--brand); font-weight: 500; }
   .tm-seg button.preview { box-shadow: inset 0 0 0 1.5px var(--brand); color: var(--brand); }
   /* 11-30 小M「退出按钮可以添加到 #seg 中」：退出是常驻动作键（不是导航层），
      点一下直达 action，不做「切到退出层 → 再点退出行」两步。6 键并列时 38px 下限
@@ -145,15 +165,12 @@
     content: ''; position: absolute; left: -2px; top: 6px; bottom: 6px;
     width: 1px; background: var(--line);
   }
-  .tm-seg button.tm-exit:hover { color: #c0392b; background: rgba(192,57,43,.08); }
-  /* 退出二次确认：待确认态红色实底，文案变「确认退出？」，再点一次才真正退出 */
-  .tm-seg button.tm-exit.confirm-armed {
-    color: #fff; background: #c0392b; font-weight: 600;
-  }
-  .tm-seg button.tm-exit.confirm-armed .g-ico { color: #fff; }
+  .tm-seg button.tm-exit:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); }
+  /* 退出键的待确认态样式已删除（2026-12-02）：退出确认统一走菜单层退出行 的就地确认条
+     就地确认条（主进程下发的完整告警 + 取消 / 确认退出），段条键不再自带「再点一次」确认。 */
   /* ⑤ 键盘焦点环（unslop：可见焦点环给键盘用户），段条与内容区行同口径品牌色 */
   .tm-seg button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
-  .tm-view :focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; border-radius: 7px; }
+  .tm-view :focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; border-radius: 4px; }
   /* 段条图标容器（与组图标同尺寸线） */
   .tm-seg .g-ico, .item .g-ico {
     display: inline-flex; align-items: center; justify-content: center; color: var(--sub);
@@ -164,34 +181,53 @@
 
   .item {
     display: flex; align-items: center; gap: 6px;
-    min-height: 32px; padding: 4px 6px; border-radius: 7px;
-    font-size: 12.5px; cursor: pointer; transition: background .12s ease;
+    min-height: 32px; padding: 4px 6px; border-radius: 4px;
+    font-size: 12px; cursor: pointer; transition: background .12s ease;
     white-space: nowrap;
   }
   .item:hover { background: var(--hover); }
   /* 2026-11-27 小M：固定按钮适配主题色 —— checkbox/radio 选中行加主题色浅底，
      反馈从 15px 小方标提升到整行可辨；--accent-soft 由 themeVars 下发，换肤即变 */
   .item.checked { background: var(--accent-soft); }
-  .item.checked:hover { background: var(--hover); }
+  /* 勾选行悬停（2026-12-02）：此前悬停把主题色浅底换成中性 hover，正在点的行反而看不出
+     已选中。改为保留主题色浅底，叠一条由 --accent 调出的内描边区分悬停态（Chromium 120
+     支持 color-mix；描边随换肤即变）。 */
+  .item.checked:hover {
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  /* 依赖置灰（2026-12-02）：node.disabled 或 dependsOn 的控制开关未开时该行不可点——半透明 +
+     默认光标，hover 不给底色（可点反馈只留给可操作行）。已勾选的置灰行保留主题色浅底
+     （选中态仍可辨），只是不再叠加悬停反馈。 */
+  .item.disabled { opacity: .45; cursor: default; }
+  .item.disabled:hover { background: transparent; }
+  .item.checked.disabled, .item.checked.disabled:hover {
+    background: var(--accent-soft); box-shadow: none;
+  }
+  /* 危险色钩子（2026-12-02）：node.danger 为真的行标签用危险色；--danger 由视觉体系统一
+     定义，这里给回退值，未定义时也不掉色。 */
+  .item.danger .label { color: var(--danger, #b8372a); }
   /* 破坏性操作就地二次确认（2026-11-30）：首次点「清空历史」只把该行换成确认条，
      确认按钮才回传 action。红色只用于不可逆动作，取消保持中性；不新增弹窗，
      不触发窗口 resize，沿用固定高 + 零 setBounds 防闪策略。 */
   .item.confirming {
     display: block; min-height: 0; padding: 8px; cursor: default;
-    white-space: normal; border: 1px solid rgba(192,57,43,.28);
-    background: rgba(192,57,43,.05);
+    white-space: normal; border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
+    background: color-mix(in srgb, var(--danger) 5%, transparent);
   }
-  .item.confirming:hover { background: rgba(192,57,43,.05); }
-  .confirm-title { font-size: 12px; font-weight: 600; color: #b8372a; }
-  .confirm-msg { margin: 4px 0 8px; font-size: 10.5px; line-height: 1.45; color: var(--sub); }
+  .item.confirming:hover { background: color-mix(in srgb, var(--danger) 5%, transparent); }
+  .confirm-title { font-size: 12px; font-weight: 600; color: var(--danger); }
+  /* 确认条说明文字 11px（2026-12-02 收尾 F5）：10.5px 是全文件唯一档外字号（字号只允许
+     10/11/12 三档），归入 11px 档。 */
+  .confirm-msg { margin: 4px 0 8px; font-size: 11px; line-height: 1.45; color: var(--sub); }
   .confirm-actions { display: flex; justify-content: flex-end; gap: 6px; }
   .confirm-actions button {
     padding: 4px 10px; border: 1px solid #d8d8dc; border-radius: 6px;
     background: #fff; color: var(--ink); font-size: 11px; cursor: pointer;
   }
   .confirm-actions button:hover { border-color: var(--brand-soft); }
-  .confirm-actions .confirm-ok { border-color: #b8372a; background: #b8372a; color: #fff; font-weight: 600; }
-  .confirm-actions .confirm-ok:hover { background: #a53024; }
+  .confirm-actions .confirm-ok { border-color: var(--danger); background: var(--danger); color: #fff; font-weight: 600; }
+  .confirm-actions .confirm-ok:hover { background: var(--danger-hover); }
   /* 勾选/单选控件外观（2026-11-19）：原生 Menu 由 OS 画 checkbox/radio，HTML 浮窗
      以前只有裸 ✓/空 字符，状态难辨。这里画出方框/圆框，选中填充品牌色，一眼可辨。 */
   .item .mark {
@@ -200,33 +236,58 @@
   }
   .item .mark.checkbox, .item .mark.radio {
     display: inline-flex; align-items: center; justify-content: center;
-    width: 15px; height: 15px; line-height: 1;
+    width: 16px; height: 16px; line-height: 1;
     background: #fff; border: 1.5px solid #b9b9c0;
     color: transparent; transition: background .12s ease, border-color .12s ease;
   }
   .item .mark.checkbox { border-radius: 4px; }
-  .item .mark.radio { border-radius: 50%; font-size: 9px; }
+  .item .mark.radio { border-radius: 50%; font-size: 10px; }
   .item .mark.checkbox.on, .item .mark.radio.on {
     background: var(--brand); border-color: var(--brand); color: #fff;
   }
   .item .label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
-  /* 子菜单下钻（2026-11-30）：父项带 › 提示，下钻层顶部给返回行 */
-  .item.has-submenu .label::after { content: ' ›'; color: var(--sub); }
-  .item.submenu-back { color: var(--sub); font-size: 11px; border-bottom: 1px solid var(--line); }
+  /* 子菜单下钻（2026-11-30）：父项带 › 提示，下钻层顶部给返回行。
+     2026-12-02 unslop V5：行尾「›」文字字形改为与 .fold-chev 同一套 CSS 箭头（同尺寸同线宽，
+     令牌 --chev/--chev-line），指向右（-45°）。挂在行上而非 .label 上：label 带 overflow:hidden，
+     长标签省略时箭头会被一起裁掉；作为行的 flex 尾项则恒在行尾。 */
+  .item.has-submenu::after {
+    content: ''; flex: 0 0 var(--chev); width: var(--chev); height: var(--chev); margin-left: 2px;
+    border-right: var(--chev-line) solid var(--sub); border-bottom: var(--chev-line) solid var(--sub);
+    transform: rotate(-45deg);
+  }
+  /* 返回行吸顶（2026-12-02）：长下钻层里「← 父项名」钉在内容区顶部不随列表滚走。
+     背景取卡片表面色把滚到下方的行盖住——文件里没有表面令牌（.card 底色是字面量），
+     这里以 --surface 引用、回退值即 .card 底色字面量，不另造颜色；只加定位与背景，
+     间距字号不动。z-index 低于页内下拉列表（60），高于普通行。 */
+  .item.submenu-back {
+    position: sticky; top: 0; z-index: 5;
+    background: var(--surface, rgba(250,250,252,.97));
+    color: var(--sub); font-size: 11px; border-bottom: 1px solid var(--line);
+  }
   .sep { height: 1px; background: var(--line); margin: 4px; }
-  .children { padding-left: 14px; }
+  .children { padding-left: 16px; }
   .children .item { font-size: 12px; }
 
   /* 内嵌透明度滑块区块（「透明度」段，可拖 + 点位可点） */
-  .slider-box { padding: 6px 6px 9px; }
+  .slider-box { padding: 8px 4px 8px; }
+  /* 穿透透明度说明（2026-12-02 unslop V7b）：标题缺解释，补一行弱化说明写清生效条件。
+     行为依据 src/main/edge-detector.ts：光标在面板上（isOverPanel）且 Alt 物理按住
+     （macOS 探针读 Option）→ 状态机确认后 setIgnoreMouseEvents(true)，面板降到本档透明度
+     （取小值口径）；松键或光标离开面板即恢复。钩子来自 makeSlider 模板里 .s-title 的
+     data-kind，JS 零逻辑改动；文案走 content，s-title 自身 12px/500，这里压回 10px/400。 */
+  .s-title[data-kind="passthrough"]::after {
+    content: '鼠标在面板上时按住 Alt / Option，面板变淡、点击落到下层，松开即恢复';
+    display: block; margin-top: 2px; font-size: 10px; font-weight: 400; line-height: 1.4; color: var(--sub);
+  }
   .slider-box + .slider-box { border-top: 1px solid var(--line); }
-  .s-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 6px; }
+  .s-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 4px; }
   .s-title { font-size: 12px; font-weight: 500; }
-  .s-val { font-size: 12.5px; font-weight: 600; color: var(--brand); font-variant-numeric: tabular-nums; }
+  /* 层级靠主题色表达（2026-12-02 unslop V2）：12.5→12 归入字号档，字重 600→500 */
+  .s-val { font-size: 12px; font-weight: 500; color: var(--brand); font-variant-numeric: tabular-nums; }
   input[type=range] {
     -webkit-appearance: none; appearance: none;
-    width: 100%; height: 5px; margin: 0 0 7px;
-    border-radius: 3px; outline: none; cursor: pointer;
+    width: 100%; height: 4px; margin: 0 0 8px;
+    border-radius: 2px; outline: none; cursor: pointer;
     background: linear-gradient(to right, var(--brand) 0%, var(--brand) var(--fill, 50%), #d8d8dc var(--fill, 50%), #d8d8dc 100%);
   }
   input[type=range]::-webkit-slider-thumb {
@@ -242,12 +303,20 @@
        （100% 文字 11px ≈ 38px/钮 × 7 钮 + gap ≈ 290px），窄窗口下把 .stops 撩到
        大于容器 → 产生横向滚动源。min-width:0 允许收缩，按钮实际宽 25.3-30.1px
        全部可见不裁切（CDP 实测）；再配合 .stops min-width:0 允许整体被压缩。 */
-    flex: 1 1 0; min-width: 0; padding: 3px 0; font-size: 11px; text-align: center;
-    border: 1px solid #d8d8dc; border-radius: 5px; background: #fff;
-    color: var(--sub); cursor: pointer; transition: all .15s ease;
+     2026-12-02 unslop V2/V8（220px 窗口实测）：flex:1 1 0 等分 + 11px 时七钮全部文字溢出
+     （「100%」28px > 钮内 20px，.stops scrollWidth 超 15px）。改为 flex:1 1 auto 从内容宽起步
+     再均分余量，「100%」自然拿到更宽的一格；字号归 10px 档。min-width:0 保留 → 容器更窄时
+     仍只会内部溢出、不撑宽 .stops（11-28 的防横滚语义不变）。 */
+    flex: 1 1 auto; min-width: 0; padding: 2px 0; font-size: 10px; text-align: center;
+    border: 1px solid #d8d8dc; border-radius: 4px; background: #fff;
+    color: var(--sub); cursor: pointer;
+    /* 具名过渡（2026-12-02 收尾 F4）：悬停 / 选中只变颜色 / 边框 / 背景，不再 transition: all。 */
+    transition: color .15s ease, border-color .15s ease, background-color .15s ease;
+    font-variant-numeric: tabular-nums;
   }
   .stop:hover { border-color: var(--brand-soft); color: var(--brand); }
-  .stop.active { border-color: var(--brand); background: var(--brand); color: #fff; font-weight: 700; }
+  /* 层级靠实底表达（2026-12-02 unslop V2），不再叠 700 字重 */
+  .stop.active { border-color: var(--brand); background: var(--brand); color: #fff; font-weight: 500; }
 
   /* 界面层面板折叠（2026-11-30）：主题色/背景图案两块默认收起，标题行显示状态摘要。
      与 auto-details 同构；收起后不再撑满整屏，避免用户为找一个开关滚动全列表。 */
@@ -255,103 +324,123 @@
   .panel-fold:first-child { border-top: 0; }
   .panel-fold > summary {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    min-height: 30px; padding: 6px 7px; cursor: pointer; list-style: none;
+    min-height: 32px; padding: 6px; cursor: pointer; list-style: none;
     font-size: 11px; font-weight: 500;
   }
   .panel-fold > summary::-webkit-details-marker { display: none; }
   .panel-fold > summary:hover { color: var(--brand); }
-  .panel-fold .fold-state { font-size: 10px; font-weight: 400; color: var(--sub); }
-  /* 2026-11-30 卡片式设置页（方案 C）：界面层按「显示与语言 / 外观 / 数据」分三组，
-     每组独立浅底卡片 + 组名。只改展示结构，菜单动作/折叠/IPC 全部沿用既有链路。 */
+  .panel-fold .fold-state { font-size: 10px; font-weight: 400; color: var(--sub); font-variant-numeric: tabular-nums; }
+  /* 2026-11-30 卡片式设置页（方案 C）：界面层按「显示与语言 / 外观 / 历史与标签」分三组
+     （第三组 2026-12-02 由「数据」改名，卡内是历史上限 + 自动打标签），每组独立浅底卡片 +
+     组名。只改展示结构，菜单动作/折叠/IPC 全部沿用既有链路。
+     2026-12-02 unslop V1/V3：padding 上 4px 网格；圆角按嵌套相减 12（卡片）− 4（间距）= 8；
+     卡内行高取消 30px 特例，与菜单层行同为 32px（同类行同高）。 */
   .menu-group-card {
     background: rgba(0, 0, 0, .025); border: 1px solid var(--line);
-    border-radius: 9px; padding: 3px 4px 5px; margin-bottom: 8px;
+    border-radius: 8px; padding: 4px; margin-bottom: 8px;
   }
   .menu-group-title {
-    padding: 5px 7px 2px; font-size: 10px; font-weight: 500;
+    padding: 4px 6px 2px; font-size: 10px; font-weight: 500;
     letter-spacing: .02em; color: var(--sub);
   }
-  .menu-group-card .item { min-height: 30px; }
   .menu-group-card > .panel-fold:first-of-type { border-top: 0; }
-  .fold-meta { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .fold-meta { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .fold-preview {
     width: 10px; height: 10px; flex: 0 0 10px; border-radius: 3px;
     border: .5px solid rgba(0, 0, 0, .12); background: var(--brand);
   }
   .fold-preview.pattern { background: var(--brand-soft); }
   .fold-chev {
-    width: 5px; height: 5px; flex: 0 0 5px; border-right: 1px solid var(--sub);
-    border-bottom: 1px solid var(--sub); transform: rotate(45deg);
+    width: var(--chev); height: var(--chev); flex: 0 0 var(--chev); border-right: var(--chev-line) solid var(--sub);
+    border-bottom: var(--chev-line) solid var(--sub); transform: rotate(45deg);
   }
   .panel-fold[open] .fold-chev { transform: rotate(225deg); }
   /* 折叠摘要已显示标题+色值，展开后不再重复一遍 .s-head，避免同屏两组「主题色」。 */
   .panel-fold[data-fold="theme"] > .theme-box > .s-head { display: none; }
 
   /* 主题色选择器（2026-11-19）：预定义色板 + RGB 输入 + 原生取色器 */
-  .theme-box { padding: 7px 5px 8px; display: flex; flex-direction: column; }
+  .theme-box { padding: 8px 4px 8px; display: flex; flex-direction: column; }
   .theme-hex { font-variant-numeric: tabular-nums; margin-left: 8px; }
-  .theme-preview { display: grid; grid-template-columns: 30px 30px minmax(0, 1fr); align-items: center; gap: 7px; margin: 2px 0 9px; }
+  .theme-preview { display: grid; grid-template-columns: 30px 30px minmax(0, 1fr); align-items: center; gap: 8px; margin: 0 0 8px; }
   .theme-swatch {
-    width: 30px; height: 24px; flex: 0 0 auto; border-radius: 6px;
+    width: 30px; height: 24px; flex: 0 0 auto; border-radius: 4px;
     border: 1px solid rgba(0,0,0,.15); background: var(--brand);
   }
   .theme-native {
     width: 30px; height: 24px; flex: 0 0 auto; padding: 0;
-    border: 1px solid rgba(0,0,0,.15); border-radius: 6px;
+    border: 1px solid rgba(0,0,0,.15); border-radius: 4px;
     background: none; cursor: pointer;
   }
-  .theme-tip { min-width: 0; font-size: 10.5px; line-height: 1.35; color: var(--sub); }
-  .theme-swatches { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+  .theme-tip { min-width: 0; font-size: 10px; line-height: 1.4; color: var(--sub); }
+  .theme-swatches { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
   .swatch {
-    width: 20px; height: 20px; justify-self: center; padding: 0; border-radius: 5px;
-    border: 2px solid transparent; cursor: pointer; transition: transform .12s ease;
+    width: 20px; height: 20px; justify-self: center; padding: 0; border-radius: 4px;
+    border: 2px solid transparent; cursor: pointer;
+    /* 表面变化过渡（2026-12-02 收尾 F4）：悬停反馈从 scale(1.12) 缩放改为描边加深，
+       只过渡边框颜色（unslop：不做无来由的放大动效）。 */
+    transition: border-color .12s ease;
   }
-  .swatch:hover { transform: scale(1.12); }
+  .swatch:hover { border-color: var(--sub); }
   .swatch.active { border-color: var(--ink); box-shadow: 0 0 0 1px #fff inset; }
-  .rgb-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: center; gap: 5px; }
-  .rgb-row label { display: flex; align-items: center; justify-content: space-between; gap: 3px; min-width: 0; font-size: 10.5px; color: var(--sub); }
+  /* 2026-12-02 unslop V1/V8（220px 窗口实测）：RGB 三格等分列仅 ~29px，而「字母 + 30px
+     输入框」需 ~40px → 三格全部溢出压到邻列。输入框收到 24px（「255」11px 约 18px 仍放得下），
+     字母归 10px 档，列间距 4px；改后每格留 3px 余量。 */
+  .rgb-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: center; gap: 4px; }
+  .rgb-row label { display: flex; align-items: center; justify-content: space-between; gap: 2px; min-width: 0; font-size: 10px; color: var(--sub); }
   .rgb-row input[type=number] {
-    width: 30px; height: 24px; padding: 2px 1px; text-align: center;
-    border: 1px solid #d8d8dc; border-radius: 5px; font-size: 11px;
+    width: 24px; height: 24px; padding: 0; text-align: center;
+    border: 1px solid #d8d8dc; border-radius: 4px; font-size: 11px;
     font-variant-numeric: tabular-nums;
   }
+  /* 窄数字输入隐藏微调钮（2026-12-02 收尾 F6）：RGB 三格 24px / 自定义秒数输入悬停时
+     Chromium 上下微调钮盖住数字。输入场景是键盘直填（范围由 min/max 约束），隐藏 spinner
+     即可；不加宽，避免破坏 220px 视口的既有网格（无横向溢出）。 */
+  .rgb-row input[type=number]::-webkit-inner-spin-button,
+  .rgb-row input[type=number]::-webkit-outer-spin-button,
+  .auto-body input[type=number]::-webkit-inner-spin-button,
+  .auto-body input[type=number]::-webkit-outer-spin-button {
+    -webkit-appearance: none; margin: 0;
+  }
   .rgb-apply, .theme-reset, .theme-overrides button {
-    height: 24px; padding: 0 7px; border-radius: 5px; cursor: pointer;
-    white-space: nowrap; font-size: 10.5px; border: 1px solid var(--brand);
+    height: 24px; padding: 0 8px; border-radius: 4px; cursor: pointer;
+    white-space: nowrap; font-size: 11px; border: 1px solid var(--brand);
   }
   .rgb-apply { background: var(--brand); color: #fff; }
   .rgb-apply:hover { filter: brightness(1.08); }
-  .theme-action-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 8px; }
-  .theme-random, .theme-reset { width: 100%; height: 28px; border-radius: 6px; cursor: pointer; font-size: 10.5px; white-space: nowrap; }
+  .theme-action-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  /* 2026-12-02 unslop V1：按钮高统一 24px（原 28px 特例），主次靠实底/描边区分 */
+  .theme-random, .theme-reset { width: 100%; height: 24px; border-radius: 4px; cursor: pointer; font-size: 11px; white-space: nowrap; }
   .theme-random { border: 1px solid var(--brand); background: var(--brand); color: #fff; }
   .theme-random:hover { filter: brightness(1.08); }
   .theme-reset { background: #fff; color: var(--brand); }
   .theme-reset:hover { background: var(--hover); }
-  .theme-overrides { display: grid; grid-template-columns: minmax(0, 1fr) 30px auto; align-items: center; gap: 6px; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line); }
-  .theme-overrides span { min-width: 0; font-size: 10.5px; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .theme-overrides input[type=color] { width: 30px; height: 24px; padding: 0; border: 1px solid rgba(0,0,0,.15); border-radius: 5px; background: none; cursor: pointer; }
+  .theme-overrides { display: grid; grid-template-columns: minmax(0, 1fr) 30px auto; align-items: center; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .theme-overrides span { min-width: 0; font-size: 10px; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .theme-overrides input[type=color] { width: 30px; height: 24px; padding: 0; border: 1px solid rgba(0,0,0,.15); border-radius: 4px; background: none; cursor: pointer; }
   .theme-overrides button { color: var(--brand); background: #fff; }
   .theme-overrides button:hover { background: var(--hover); }
 
   /* 定时换色（2026-11-30）：并入主题色面板的可折叠区块，默认收起不撑高菜单 */
   /* order:-1 让面板在视觉上置顶，DOM 仍 append 在末尾（既有 DOM 桩只实现 appendChild） */
-  .auto-details { order: -1; margin-bottom: 9px; padding-bottom: 7px; border-bottom: 1px solid var(--line); }
+  .auto-details { order: -1; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
   .auto-summary { display: flex; align-items: center; justify-content: space-between; cursor: pointer; font-size: 11px; font-weight: 500; list-style: none; }
   .auto-summary::-webkit-details-marker { display: none; }
   .auto-summary:hover { color: var(--brand); }
-  .auto-summary-state { font-size: 10px; font-weight: 400; color: var(--sub); }
-  .auto-body { padding-top: 7px; }
-  .auto-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
-  .auto-row label { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 10.5px; color: var(--sub); }
+  .auto-summary-state { font-size: 10px; font-weight: 400; color: var(--sub); font-variant-numeric: tabular-nums; }
+  .auto-body { padding-top: 8px; }
+  .auto-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  /* 行内说明性标签归 10px 档；单选项文字是控件文案，单独给 11px（见 .auto-mode-row） */
+  .auto-row label { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 10px; color: var(--sub); }
   .auto-switch { font-size: 11px !important; color: var(--ink) !important; }
   .auto-body button {
-    min-height: 22px; padding: 0 6px; border: 1px solid var(--brand); border-radius: 5px;
-    background: #fff; color: var(--brand); cursor: pointer; font-size: 10px; white-space: nowrap;
+    min-height: 24px; padding: 0 8px; border: 1px solid var(--brand); border-radius: 4px;
+    background: #fff; color: var(--brand); cursor: pointer; font-size: 11px; white-space: nowrap;
   }
   .auto-body button:hover { background: var(--hover); }
   .auto-body select, .auto-body input[type=number] {
-    height: 22px; padding: 0 3px; border: 1px solid #d8d8dc; border-radius: 5px;
-    background: #fff; font-size: 10.5px; color: var(--ink);
+    height: 24px; padding: 0 4px; border: 1px solid #d8d8dc; border-radius: 4px;
+    background: #fff; font-size: 11px; color: var(--ink);
+    font-variant-numeric: tabular-nums;
   }
   /* 原生 <select> 在透明无边框托盘浮窗里弹出的原生列表会被窗口层/穿透策略吞掉
      （实机「间隔下拉框无法展开」）。保留原生元素承载值与 change 语义，视觉/交互
@@ -362,25 +451,28 @@
     left: 0; top: 0; padding: 0; border: 0;
   }
   .select-fallback-trigger {
-    display: block; width: 100%; height: 22px; padding: 0 18px 0 5px; overflow: hidden;
-    border: 1px solid #d8d8dc; border-radius: 5px; background: #fff;
-    font-size: 10.5px; color: var(--ink); text-align: left; text-overflow: ellipsis;
+    display: block; width: 100%; height: 24px; padding: 0 20px 0 4px; overflow: hidden;
+    border: 1px solid #d8d8dc; border-radius: 4px; background: #fff;
+    font-size: 11px; color: var(--ink); text-align: left; text-overflow: ellipsis;
     white-space: nowrap; cursor: pointer; position: relative;
   }
   .select-fallback-trigger::after {
-    content: ''; position: absolute; right: 6px; top: 8px; width: 5px; height: 5px;
-    border-right: 1px solid var(--sub); border-bottom: 1px solid var(--sub); transform: rotate(45deg);
+    /* 与 .fold-chev 同一套箭头（2026-12-02 unslop V5）；top:50% + translateY 精确居中，
+       触发器高度变化时不用再手算 top 偏移 */
+    content: ''; position: absolute; right: 7px; top: 50%; width: var(--chev); height: var(--chev);
+    border-right: var(--chev-line) solid var(--sub); border-bottom: var(--chev-line) solid var(--sub);
+    transform: translateY(-50%) rotate(45deg);
   }
   .select-fallback-menu {
     display: none; position: absolute; z-index: 60; left: 0; right: 0; top: calc(100% + 2px);
     max-height: 176px; overflow-y: auto; padding: 2px; border: 1px solid #d8d8dc;
-    border-radius: 6px; background: #fff; box-shadow: 0 4px 12px rgba(0,0,0,.16);
+    border-radius: 8px; background: #fff; box-shadow: 0 4px 12px rgba(0,0,0,.16);
   }
   .select-fallback.open .select-fallback-menu { display: block; }
   .select-fallback-menu.up { top: auto; bottom: calc(100% + 2px); }
   .select-fallback-option {
-    display: block; width: 100%; min-height: 22px; padding: 2px 5px; border: 0;
-    border-radius: 4px; background: #fff; color: var(--ink); font-size: 10.5px;
+    display: block; width: 100%; min-height: 24px; padding: 2px 4px; border: 0;
+    border-radius: 4px; background: #fff; color: var(--ink); font-size: 11px;
     text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
   }
   .select-fallback-option:hover, .select-fallback-option.active { background: var(--hover); color: var(--brand); }
@@ -390,50 +482,44 @@
   }
   .select-fallback-option:disabled, .select-fallback-option.is-disabled { opacity: .45; cursor: default; }
   .select-fallback-option:disabled:hover, .select-fallback-option.is-disabled:hover { background: #fff; color: var(--ink); }
-  .auto-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px; }
+  .auto-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
   .auto-grid label { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 10px; color: var(--sub); }
   .auto-grid select, .auto-grid input { width: 100%; }
-  .auto-mode-row { justify-content: flex-start; gap: 14px; }
-  .auto-list { padding-top: 5px; border-top: 1px solid var(--line); }
-  .auto-builtin { margin-bottom: 6px; }
+  .auto-mode-row { justify-content: flex-start; gap: 16px; }
+  .auto-mode-row label { font-size: 11px; }
+  .auto-list { padding-top: 8px; border-top: 1px solid var(--line); }
+  .auto-builtin { margin-bottom: 8px; }
   .auto-builtin select { width: 100%; }
-  .auto-scheme-preview { display: flex; gap: 3px; margin-top: 4px; }
-  .auto-scheme-preview i { width: 14px; height: 9px; border-radius: 3px; border: 1px solid rgba(0,0,0,.1); }
-  .auto-custom-swatches { display: flex; flex-wrap: wrap; gap: 4px; min-height: 18px; }
+  .auto-scheme-preview { display: flex; gap: 4px; margin-top: 4px; }
+  .auto-scheme-preview i { width: 16px; height: 8px; border-radius: 3px; border: 1px solid rgba(0,0,0,.1); }
+  .auto-custom-swatches { display: flex; flex-wrap: wrap; gap: 4px; min-height: 20px; }
   .auto-color { min-width: 20px !important; height: 20px; padding: 0 4px !important; font-size: 10px !important; }
-  .auto-custom-add { display: flex; align-items: center; gap: 5px; margin-top: 6px; }
-  .auto-custom-add input[type=color] { width: 26px; height: 22px; padding: 0; border: 1px solid #d8d8dc; border-radius: 5px; background: none; cursor: pointer; }
-  .auto-status { margin-top: 6px; font-size: 10px; color: var(--sub); font-variant-numeric: tabular-nums; }
+  .auto-custom-add { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
+  .auto-custom-add input[type=color] { width: 24px; height: 24px; padding: 0; border: 1px solid #d8d8dc; border-radius: 4px; background: none; cursor: pointer; }
+  .auto-status { margin-top: 8px; font-size: 10px; color: var(--sub); font-variant-numeric: tabular-nums; }
 
-  .background-pattern-picker { width: 100%; padding: 7px 7px 5px; border-top: 1px solid var(--line); }
-  .pattern-preset-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
-  .pattern-preset { min-width: 0; min-height: 46px; padding: 4px; border: 1px solid #dedee5; border-radius: 8px; background: #fff; color: var(--ink); cursor: pointer; font-size: 10px; }
+  .background-pattern-picker { width: 100%; padding: 8px 4px 8px; border-top: 1px solid var(--line); }
+  .pattern-preset-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+  .pattern-preset { min-width: 0; min-height: 48px; padding: 4px; border: 1px solid #dedee5; border-radius: 8px; background: #fff; color: var(--ink); cursor: pointer; font-size: 10px; }
   .pattern-preset[aria-checked="true"] { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
-  .pattern-preview { height: 22px; margin-bottom: 2px; border-radius: 4px; background-color: #24242b; }
+  .pattern-preview { height: 24px; margin-bottom: 4px; border-radius: 4px; background-color: #24242b; }
   .pattern-preview[data-pattern="dots"], .pattern-preview-sample[data-pattern="dots"] { background-image: radial-gradient(circle, var(--pattern-color) 0 1.5px, transparent 1.9px); background-size: 12px 12px; }
   .pattern-preview[data-pattern="grid"], .pattern-preview-sample[data-pattern="grid"] { background-image: linear-gradient(to right,color-mix(in srgb, var(--pattern-color) 70%, transparent) 1px,transparent 1px),linear-gradient(to bottom,color-mix(in srgb, var(--pattern-color) 70%, transparent) 1px,transparent 1px); background-size: 12px 12px; }
   .pattern-preview[data-pattern="stripes"], .pattern-preview-sample[data-pattern="stripes"] { background-image: repeating-linear-gradient(135deg,transparent 0 10px,color-mix(in srgb, var(--pattern-color) 60%, transparent) 10px 11px); }
   .pattern-preview[data-pattern="rings"], .pattern-preview-sample[data-pattern="rings"] { background-image: radial-gradient(circle,transparent 5px,color-mix(in srgb, var(--pattern-color) 70%, transparent) 5.5px,transparent 6.5px); background-size: 20px 20px; }
   .pattern-preview[data-pattern="waves"], .pattern-preview-sample[data-pattern="waves"] { background-image: repeating-radial-gradient(ellipse at 0 100%,transparent 0 8px,color-mix(in srgb, var(--pattern-color) 60%, transparent) 9px 10px,transparent 11px 18px); background-size: 40px 24px; }
   .pattern-preview-sample { display: flex; gap: 4px; padding: 2px; }
-  .pattern-preview-sample i { height: 3px; flex: 1; border-radius: 2px; background: rgba(255,255,255,.38); }
-  .pattern-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 6px; }
+  .pattern-preview-sample i { height: 4px; flex: 1; border-radius: 2px; background: rgba(255,255,255,.38); }
+  .pattern-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
   .pattern-controls label { display: flex; flex-direction: column; gap: 2px; color: var(--sub); font-size: 10px; }
-  .pattern-controls select { width: 100%; height: 22px; border: 1px solid #d8d8dc; border-radius: 5px; background: #fff; }
-  .pattern-footer { display:flex; justify-content:space-between; align-items:center; gap:6px; margin-top:5px; }
-  .pattern-footer button { min-height:24px; border:1px solid var(--brand); border-radius:5px; background:#fff; color:var(--brand); cursor:pointer; font-size:10px; }
-  .pattern-status { min-height:14px; color:var(--sub); font-size:11px; }
+  .pattern-controls select { width: 100%; height: 24px; border: 1px solid #d8d8dc; border-radius: 4px; background: #fff; }
+  .pattern-footer { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:8px; }
+  .pattern-footer button { min-height:24px; border:1px solid var(--brand); border-radius:4px; background:#fff; color:var(--brand); cursor:pointer; font-size:11px; }
+  /* 状态说明与 .auto-status 同为元信息（2026-12-02 unslop V2），统一 10px 档 */
+  .pattern-status { min-height:16px; color:var(--sub); font-size:10px; }
   .foot { font-size: 11px; color: var(--sub); text-align: center; padding: 6px 0 2px; }
-  /* 设置面板「完成」出口（2026-11-30）：命令项点完即走，设置面板需连续调整，
-     统一在这里给一个明确的关闭按钮，让「何时关窗」可预期。行内渲染不触发 resize。 */
-  .done-bar { display: flex; justify-content: flex-end; padding: 6px 7px 2px; }
-  .done-btn {
-    min-height: 26px; padding: 0 12px; border: 1px solid var(--brand);
-    border-radius: 6px; background: var(--brand); color: #fff;
-    font-size: 11px; font-weight: 500; cursor: pointer;
-  }
-  .done-btn:hover { filter: brightness(.94); }
-  .done-btn:disabled { opacity: .5; cursor: default; }
+  /* 「完成」按钮已移除（2026-12-02 小M：不符合菜单设计规范）：设置层/勾选层底部只留一行
+     Esc 提示，关窗出口统一为 Esc / 失焦 / 再点托盘。 */
 
   /* ===== 2026-11-27 小M：弹出/关闭过渡动画 =====
      只动 opacity/transform，不影响 scrollWidth/Height（measure 口径不变）；
@@ -445,7 +531,10 @@
   @keyframes trayPopOut {
     to { opacity: 0; transform: translateY(6px) scale(.98); }
   }
-  .card.pop-in { animation: trayPopIn .17s cubic-bezier(.2, .9, .3, 1.02); transform-origin: 100% 100%; }
+  /* 入场缓动无过冲（2026-12-02 收尾 F4，unslop 动效纪律）：cubic-bezier(.2,.9,.3,1.02) 的
+     y2=1.02 会带着缩放冲过终点（过冲），换成 unslop 统一缓动 cubic-bezier(0.22, 1, 0.36, 1)
+     （ease-out 型、无过冲）；时长 .17s 落在菜单类 160-220ms 区间，保持不变。 */
+  .card.pop-in { animation: trayPopIn .17s cubic-bezier(0.22, 1, 0.36, 1); transform-origin: 100% 100%; }
   .card.pop-out { animation: trayPopOut .12s ease-in forwards; }
   /* 内容区入场过渡改用 Web Animations API（playViewEnter，2026-11-30）：
      原 .tm-view.fade CSS 类方案因「同名类反复 add 不重播」实际从未触发，已移除。 */
@@ -478,6 +567,14 @@
   // 子项没有渲染入口，点父项进入下钻层展示其 children，返回后回到原段。
   var submenuNode = null;
   var submenuReturnKey = 'menu';
+  // 二级以上下钻的返回栈（2026-12-02）：返回键此前只有单槽，自动打标签 → 自定义标签
+  // 再下钻时会覆盖一级的返回点（submenuReturnKey 被写成 '__submenu__'），← 返回落进
+  // 只剩一个失灵返回行的空层。栈保存上一级 { node, returnKey }，逐级弹回。
+  var submenuStack = [];
+  // 重开保持当前层（2026-12-02）：记录菜单是否处于打开态。菜单开着时再右击托盘，主进程会重发
+  // tray-menu:init，render() 据此决定留在用户当前所在的层（真）还是回到菜单层（假，正常弹出）。
+  // render 末尾置真；requestClose 与 visibilitychange 变 hidden（失焦隐藏走这条）置假。
+  let menuOpen = false;
   var previewKey = null;
   let hoverTimer = null;
   let segBtns = [];       // [{ b, key }] 段条按钮句柄
@@ -527,10 +624,14 @@
     }
     if (typeof el.dispatch === 'function') el.dispatch('change');
   }
+  function setFallbackExpanded(f, open) {
+    if (f && f.trigger && typeof f.trigger.setAttribute === 'function') f.trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
   function closeSelectFallbacks(except) {
     selectFallbacks.forEach(function (f) {
       if (f === except) return;
       if (f.wrapper && f.wrapper.classList) f.wrapper.classList.remove('open');
+      setFallbackExpanded(f, false); // 键盘可达（2026-12-02）：触发器 aria-expanded 跟随列表开合
     });
   }
   if (typeof document !== 'undefined' && document.addEventListener && !document.__csSelectFallbackBound) {
@@ -572,14 +673,19 @@
         b.className = 'select-fallback-option';
         if (b.dataset) b.dataset.value = o.value;
         b.textContent = o.textContent || o.label || o.value;
+        if (typeof b.setAttribute === 'function') b.setAttribute('role', 'option'); // 列表是 listbox，子项须是 option
         b.addEventListener('click', function (e) {
           if (e && e.stopPropagation) e.stopPropagation();
           // 原生 option 的禁用态必须同步：背景图案的「明显」等组合非法时不能选。
           if (o.disabled || selectEl.disabled) return;
+          // 键盘选中后把焦点接回触发器（选项随列表隐藏，不接回焦点会丢到 body）
+          const hadFocus = typeof document !== 'undefined' && document.activeElement === b;
           selectEl.value = o.value;
           fireChangeOn(selectEl);
           closeSelectFallbacks(null);
+          if (hadFocus && trigger && typeof trigger.focus === 'function') trigger.focus();
         });
+        b.addEventListener('keydown', function (e) { onFallbackOptionKey(e, b); });
         menu.appendChild(b);
       });
     }
@@ -592,29 +698,88 @@
       }
       if (menu && Array.prototype.forEach) {
         Array.prototype.forEach.call(menu.children || [], function (b, i) {
-          if (b.classList) b.classList.toggle('active', String(b.dataset && b.dataset.value) === String(selectEl.value));
+          const active = String(b.dataset && b.dataset.value) === String(selectEl.value);
+          if (b.classList) b.classList.toggle('active', active);
+          if (typeof b.setAttribute === 'function') b.setAttribute('aria-selected', active ? 'true' : 'false'); // 键盘可达（2026-12-02）
           // option 禁用态：复刻原生 <option disabled>，非法组合点不动。
           const opt = opts[i];
           if (b.classList && opt) b.classList.toggle('is-disabled', !!opt.disabled);
           if (typeof b.disabled === 'boolean' && opt) b.disabled = !!opt.disabled;
         });
       }
+      syncFallbackExpanded(); // 初始 / 刷新时 aria-expanded 与列表开合同步
     }
+    // 键盘可达（2026-12-02）：原生 select 只承载值语义，视觉上 opacity 0 却仍占一个 Tab 位——
+    // tabindex -1 让 Tab 跳过；可见的触发器按钮进 Tab 序（标记里的 tabindex 已改 0）。
+    // 触发器 Enter / Space / ArrowDown 打开列表并把焦点交给当前项；列表打开时上下箭头在
+    // 选项间移动、Enter / Space 走 button 原生 click 选中；Esc 先关列表（既有语义：stopPropagation
+    // 不让 Esc 冒泡到关窗），焦点留在 / 回到触发器。
+    function isOpenNow() {
+      return !!(wrapper.classList && wrapper.classList.contains && wrapper.classList.contains('open'));
+    }
+    function syncFallbackExpanded() {
+      if (trigger && typeof trigger.setAttribute === 'function') trigger.setAttribute('aria-expanded', isOpenNow() ? 'true' : 'false');
+    }
+    // 可选的选项按钮（禁用项跳过）
+    function liveOptions() {
+      return menu ? Array.prototype.filter.call(menu.children || [], function (b) { return b && b.disabled !== true; }) : [];
+    }
+    function focusOption(b) { if (b && typeof b.focus === 'function') b.focus(); }
+    function openList() {
+      closeSelectFallbacks(null);
+      if (wrapper.classList) wrapper.classList.add('open');
+      placeSelectMenu(menu, trigger);
+      syncFallbackExpanded();
+    }
+    function focusActiveOption() {
+      const list = liveOptions();
+      focusOption(list.filter(function (b) { return b.classList && b.classList.contains('active'); })[0] || list[0]);
+    }
+    function onFallbackTriggerKey(e) {
+      if (!e) return;
+      if (e.key === 'Escape' && isOpenNow()) {
+        if (e.stopPropagation) e.stopPropagation();
+        closeSelectFallbacks(null);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+        // 阻断 button 的原生激活：否则 Enter 的原生 click 会把刚打开的列表再切回去
+        if (e.preventDefault) e.preventDefault();
+        if (!isOpenNow()) openList();
+        focusActiveOption();
+      }
+    }
+    function onFallbackOptionKey(e, b) {
+      if (!e) return;
+      if (e.key === 'Escape' && isOpenNow()) {
+        if (e.stopPropagation) e.stopPropagation();
+        closeSelectFallbacks(null);
+        if (trigger && typeof trigger.focus === 'function') trigger.focus();
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (e.preventDefault) e.preventDefault();
+        const list = liveOptions();
+        const i = list.indexOf(b);
+        if (i < 0 || !list.length) return;
+        focusOption(list[(i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length]);
+      }
+      // Enter / Space 不拦：走 button 原生 click（选中 + change + 关列表 + 焦点回触发器）
+    }
+    if (selectEl) selectEl.tabIndex = -1;
+    if (selectEl && typeof selectEl.setAttribute === 'function') selectEl.setAttribute('aria-hidden', 'true');
+    if (trigger && typeof trigger.setAttribute === 'function') trigger.setAttribute('aria-haspopup', 'listbox');
     if (trigger) {
       trigger.addEventListener('click', function (e) {
         if (e && e.stopPropagation) e.stopPropagation();
         const isOpen = wrapper.classList && wrapper.classList.contains && wrapper.classList.contains('open');
         closeSelectFallbacks(null);
         if (!isOpen && wrapper.classList) { wrapper.classList.add('open'); placeSelectMenu(menu, trigger); }
+        syncFallbackExpanded();
       });
-      trigger.addEventListener('keydown', function (e) {
-        if (e && e.key === 'Escape' && wrapper.classList && wrapper.classList.contains('open')) {
-          if (e.stopPropagation) e.stopPropagation();
-          closeSelectFallbacks(null);
-        }
-      });
+      trigger.addEventListener('keydown', function (e) { onFallbackTriggerKey(e); });
     }
-    const fallback = { wrapper: wrapper, refresh: refresh };
+    const fallback = { wrapper: wrapper, refresh: refresh, trigger: trigger };
     selectFallbacks.push(fallback);
     wrapper._selectFallback = fallback;
     refresh();
@@ -623,6 +788,47 @@
   function refreshSelectFallbacks(root) {
     if (!root || !root._selectFallbacks) return;
     root._selectFallbacks.forEach(function (f) { if (f && f.refresh) f.refresh(); });
+  }
+
+  // 取色器期间不让菜单失焦收起（2026-12-02，与主进程约定 P-3）：窗内四个原生取色器
+  // （主题色 / 边框色 / 标题栏色 / 自定义色表加色）一点开系统取色对话框，焦点就让给对话框 →
+  // 浮窗 blur → 主进程按「失焦即收」把菜单隐藏，选完色菜单已经没了。点击取色器时发
+  // tray-menu:hold-blur=true（负载 boolean）请主进程这段时间不要因 blur 收起；change / cancel /
+  // 窗口重新拿到焦点时发 false 解除。点击 400ms 后复查 document.hasFocus()：窗口仍有焦点说明
+  // 取色器没有夺焦（或被瞬间关掉），同样解除，不让置位挂到主进程的 120s 兜底。
+  let holdBlurHeld = false;       // 已请求置位且尚未解除：解除消息只在确有置位时才发
+  let holdBlurFocusBound = false; // window focus / blur 监听只挂一次
+  // 点击后是否发生过 window blur（2026-12-02 收尾 F8）：400ms 复查可能早于系统对话框夺焦，
+  // 单看 hasFocus 会误判「取色器没弹」而提前解除；只要发生过 blur 就保持置位，
+  // 交给 change / cancel / window focus 解除。
+  let holdBlurSawBlur = false;
+  function releaseHoldBlur() {
+    if (!holdBlurHeld) return;
+    holdBlurHeld = false;
+    holdBlurSawBlur = false;
+    ipcRenderer.send('tray-menu:hold-blur', false);
+  }
+  function guardNativeColorPicker(el) {
+    if (!el || typeof el.addEventListener !== 'function') return;
+    el.addEventListener('click', function () {
+      holdBlurHeld = true;
+      holdBlurSawBlur = false; // 每次点击重新起算，上一次点击周期的 blur 不带入
+      ipcRenderer.send('tray-menu:hold-blur', true);
+      setTimeout(function () {
+        // 400ms 复查收紧（2026-12-02 收尾 F8）：仅在「未发生过 blur 且 hasFocus 仍为真」时
+        // 才判定取色器没有夺焦并解除；发生过 blur 的保持置位。
+        if (!holdBlurSawBlur && typeof document.hasFocus === 'function' && document.hasFocus()) releaseHoldBlur();
+      }, 400);
+    });
+    el.addEventListener('change', releaseHoldBlur);
+    el.addEventListener('cancel', releaseHoldBlur);
+    // 取色器关闭、窗口重新拿到焦点即解除。选择器每次切层都会重建，监听只挂首次避免累积。
+    // 夹具 / 沙箱里 window 可能是没有 addEventListener 的普通对象，跳过不抛错。
+    if (!holdBlurFocusBound && typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
+      holdBlurFocusBound = true;
+      window.addEventListener('focus', releaseHoldBlur);
+      window.addEventListener('blur', function () { holdBlurSawBlur = true; });
+    }
   }
 
   // 聚合编排（2026-11-16）：把主进程下发的扁平菜单编排成「常驻项 + 折叠分组」。
@@ -651,7 +857,8 @@
       labels: ['点击桌宠时唤出面板', '桌宠大小', '桌宠形象'] },
     { key: 'system', label: '系统', icon: 'system',
       labels: ['检查更新', '关于 ClipSense', '清空历史', '撤销清空',
-               '调试模式（主面板 DevTools）', '调试模式（桌宠 DevTools）', '调试模式（托盘菜单 DevTools）'] },
+               '调试模式（主面板 DevTools）', '调试模式（桌宠 DevTools）', '调试模式（托盘菜单 DevTools）',
+               '调试模式（更新窗口 DevTools）'] },
   ];
   function groupMatch(g, label) {
     if (g.match) return g.match(label);
@@ -804,30 +1011,12 @@
   }
 
   // 构建一条滑块区块（可拖 + 固定点位可点，即时写回主进程）
-  // 设置面板统一「完成」出口（2026-11-30）：命令项点完即关，设置面板保持打开以便
-  // 连续调整；调完点这里关闭。按钮点击仅调 requestClose()，不触发 measure()，
-  // 保持固定窗口物理尺寸（防闪策略不变）。stopPropagation 防止冒泡到折叠 summary。
-  function makeDoneButton() {
-    const bar = document.createElement('div');
-    bar.className = 'done-bar';
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'done-btn';
-    btn.textContent = '完成';
-    btn.addEventListener('click', function (e) {
-      if (e && e.stopPropagation) e.stopPropagation();
-      requestClose();
-    });
-    bar.appendChild(btn);
-    return bar;
-  }
-
   function makeSlider(kind, label) {
     const box = document.createElement('div');
     box.className = 'slider-box';
     const pct = Math.round(opacity[kind] * 100);
     box.innerHTML =
-      '<div class="s-head"><span class="s-title">' + label + '</span>' +
+      '<div class="s-head"><span class="s-title" data-kind="' + kind + '">' + label + '</span>' +
       '<span class="s-val">' + fmt(pct) + '</span></div>' +
       '<input type="range" min="20" max="100" step="1" value="' + pct + '">' +
       '<div class="stops"></div>';
@@ -1013,10 +1202,10 @@
     box.innerHTML =
       '<summary class="auto-summary"><span>定时换色</span><span class="auto-summary-state"></span></summary>' +
       '<div class="auto-body">' +
-      '<div class="auto-row"><label class="auto-switch"><input type="checkbox" class="auto-enabled"> 开启自动切换</label>' +
+      '<div class="auto-row"><label class="auto-switch"><input type="checkbox" class="auto-enabled"> 开启定时换色</label>' +
       '<button class="auto-next" title="立即按当前方案换一个色">立即换一个</button></div>' +
       '<div class="auto-grid">' +
-      '<label>间隔<span class="select-fallback" data-fallback="interval"><select class="auto-interval"></select><button type="button" class="select-fallback-trigger" tabindex="-1"></button><span class="select-fallback-menu" role="listbox"></span></span></label>' +
+      '<label>间隔<span class="select-fallback" data-fallback="interval"><select class="auto-interval"></select><button type="button" class="select-fallback-trigger" tabindex="0"></button><span class="select-fallback-menu" role="listbox"></span></span></label>' +
       '<label>自定义秒数<input type="number" class="auto-custom" min="10" max="86400"></label>' +
       '</div>' +
       '<div class="auto-row auto-mode-row">' +
@@ -1026,8 +1215,8 @@
       '<div class="auto-list">' +
       '<div class="auto-row"><label>色表来源<span class="select-fallback" data-fallback="source"><select class="auto-source">' +
       '<option value="builtin">内置方案</option><option value="custom">我的色表</option>' +
-      '</select><button type="button" class="select-fallback-trigger" tabindex="-1"></button><span class="select-fallback-menu" role="listbox"></span></span></label></div>' +
-      '<div class="auto-builtin"><span class="select-fallback" data-fallback="scheme"><select class="auto-scheme"></select><button type="button" class="select-fallback-trigger" tabindex="-1"></button><span class="select-fallback-menu" role="listbox"></span></span><div class="auto-scheme-preview"></div></div>' +
+      '</select><button type="button" class="select-fallback-trigger" tabindex="0"></button><span class="select-fallback-menu" role="listbox"></span></span></label></div>' +
+      '<div class="auto-builtin"><span class="select-fallback" data-fallback="scheme"><select class="auto-scheme"></select><button type="button" class="select-fallback-trigger" tabindex="0"></button><span class="select-fallback-menu" role="listbox"></span></span><div class="auto-scheme-preview"></div></div>' +
       '<div class="auto-custom-list">' +
       '<div class="auto-custom-swatches"></div>' +
       '<div class="auto-custom-add"><input type="color" class="auto-add-color" value="#6c5ce7">' +
@@ -1046,6 +1235,7 @@
     const schemePreviewEl = box.querySelector('.auto-scheme-preview');
     const swatchesEl = box.querySelector('.auto-custom-swatches');
     const addColorEl = box.querySelector('.auto-add-color');
+    guardNativeColorPicker(addColorEl); // 取色器期间不让菜单失焦收起（2026-12-02，P-3）
     const listEl = box.querySelector('.auto-list');
     const builtinEl = box.querySelector('.auto-builtin');
     const customListEl = box.querySelector('.auto-custom-list');
@@ -1172,7 +1362,7 @@
       '<div class="s-head"><span class="s-title">主题色</span><span class="s-val theme-hex"></span></div>' +
       '<div class="theme-preview"><span class="theme-swatch"></span>' +
       '<input type="color" class="theme-native" title="打开取色器">' +
-      '<span class="theme-tip">色板或 RGB 自定义，即时生效；手动改色会停止定时切换</span></div>' +
+      '<span class="theme-tip">色板或 RGB 自定义，即时生效；手动改色会停止定时换色</span></div>' +
       '<div class="theme-swatches"></div>' +
       '<div class="rgb-row">' +
       '<label>R<input type="number" class="rgb-r" min="0" max="255"></label>' +
@@ -1195,6 +1385,8 @@
     const titleEl = box.querySelector('.theme-title');
     const borderClear = box.querySelector('.theme-border-clear');
     const titleClear = box.querySelector('.theme-title-clear');
+    // 三个原生取色器：打开期间不让菜单失焦收起（2026-12-02，P-3）
+    guardNativeColorPicker(nativeEl); guardNativeColorPicker(borderEl); guardNativeColorPicker(titleEl);
 
     function syncUI() {
       const hex = hexOf(themeColor);
@@ -1261,14 +1453,28 @@
     return box;
   }
 
+  // 关窗定时器（2026-12-02 关窗竞态）：Esc 后 120ms 淡出期间用户再点托盘，主进程会下发
+  // 新一次 tray-menu:init → render() 复位 closing；旧的关窗定时器到点仍会发 close，把
+  // 刚重开的菜单关掉。双保险：render() 开头取消在途定时器；回调内再复查一次 closing
+  //（clearTimeout 晚于回调出队时仍兜底不发）。
+  let closeTimer = null;
+  function cancelCloseTimer() {
+    clearTimeout(closeTimer);
+    closeTimer = null;
+  }
   // 关闭统一入口：先淡出再关窗（blur 隐藏仍由主进程即时处理，不动画）
   function requestClose() {
     if (closing) return;
     closing = true;
+    menuOpen = false; // 重开保持当前层（2026-12-02）：关窗后再弹出从菜单层开始
     // 撤销在途测量（rAF/120ms/400ms）：淡出期间任何一支回灌 resize 都会让窗复活。
     cancelMeasureTimers();
     if (card.classList) { card.classList.remove('pop-in'); card.classList.add('pop-out'); }
-    setTimeout(function () { ipcRenderer.send('tray-menu:close'); }, 120);
+    closeTimer = setTimeout(function () {
+      closeTimer = null;
+      if (!closing) return; // 已被新一次 render 复位：这次关窗作废
+      ipcRenderer.send('tray-menu:close');
+    }, 120);
   }
 
   // ===== 段条构建（④⑤⑥⑦）：5-7 段 icon+label 纵排，悬停预览/点击锁定/键盘可达 =====
@@ -1293,11 +1499,16 @@
         clearTimeout(hoverTimer);
         hoverTimer = setTimeout(function () { previewKey = t.key; select(t.key, false); syncSegStates(); }, 300);
       });
+      // 离开段条 250ms 未进内容区：预览层回弹到锁定层（2026-12-02，与文件头注释一致）。
+      // 此前写成「pinnedKey = previewKey」把预览层升格为锁定层——只是路过段条就被锁定，
+      // 与「升格锁定只发生在进入内容区 / 点击」的约定相反。没有预览层时 view 已是
+      // 锁定层，不重绘（否则路过当前锁定段再进内容区，250ms 后会把正在操作的层重建）。
       b.addEventListener('mouseleave', function () {
         clearTimeout(hoverTimer);
         hoverTimer = setTimeout(function () {
-          if (previewKey) { pinnedKey = previewKey; previewKey = null; select(pinnedKey, false); }
-          else { select(pinnedKey, false); }
+          if (!previewKey) return;
+          previewKey = null;
+          select(pinnedKey, false);
           syncSegStates();
         }, 250);
       });
@@ -1309,7 +1520,7 @@
         select(t.key, true);
         syncSegStates();
       });
-      // ⑤ 键盘可达：←→ 循环切层锁定 + 焦点跟随；Escape 回菜单层（已是菜单层则关窗）；
+      // ⑤ 键盘可达：←→ 循环切层锁定 + 焦点跟随；Esc 任何层直接关窗（2026-11-30，见下）；
       // Enter/Space 走 button 原生 click
       b.addEventListener('keydown', function (e) {
         const i = segBtns.findIndex(function (p) { return p.b === b; });
@@ -1344,29 +1555,38 @@
       lb.textContent = exitNode.label || '退出';
       b.appendChild(ic); b.appendChild(lb);
       // 移入退出键即取消悬停预览，避免误锁一个从未真正看过的层
-      b.addEventListener('mouseenter', function () { clearTimeout(hoverTimer); });
-      let exitArmed = false;
-      let exitArmTimer = null;
+      b.addEventListener('mouseenter', function () {
+        clearTimeout(hoverTimer);
+        // 预览层滞留（2026-12-02）：此前只清定时器不清 previewKey，鼠标从预览段移到退出键后
+        // 内容区一直停在预览层。有预览层才清并回弹到锁定层；没有预览层不重绘（否则会把正在
+        // 操作的层重建，与段条 mouseleave 同口径）。
+        if (previewKey) {
+          previewKey = null;
+          select(pinnedKey, false);
+          syncSegStates();
+        }
+      });
       b.addEventListener('click', function (e) {
         if (e && e.stopPropagation) e.stopPropagation();
         if (closing) return;
         clearTimeout(hoverTimer);
         previewKey = null;
-        // 退出破坏性动作（撤销窗口内尤甚）：段条键走二次点击确认，与桌宠侧一致。
-        // 首次点击变红 + 文案「确认退出？」，5 秒内再点才回传带令牌的 action。
-        if (exitNode.confirm && !exitArmed) {
-          exitArmed = true;
-          b.classList.add('confirm-armed');
-          lb.textContent = '确认退出？';
-          clearTimeout(exitArmTimer);
-          exitArmTimer = setTimeout(function () {
-            exitArmed = false;
-            b.classList.remove('confirm-armed');
-            lb.textContent = exitNode.label || '退出';
-          }, 5000);
+        if (exitNode.confirm) {
+          // 退出确认统一（2026-12-02）：此前段条键自带「首次点变红显示确认退出？、5 秒内再点
+          // 才退出」，从不显示主进程下发的完整告警（退出会永久删除 60 秒撤销窗口内待恢复的
+          // 历史）。改为切到菜单层，把退出行换成与菜单层退出行相同的就地确认条（标题 / 告警 /
+          // 取消 / 确认退出）；确认后才在确认条里回传 action + 令牌并关窗。无 confirm 配置的
+          // 精简载荷维持直接回传。
+          pinnedKey = 'menu';
+          select('menu', true);
+          syncSegStates();
+          const exitRow = collectRows(view).filter(function (r) {
+            return r._menuNode && (r._menuNode === exitNode || r._menuNode.action === exitNode.action);
+          })[0];
+          // 找不到退出行时不回传：破坏性动作宁可让用户再点一次菜单层退出行，也不绕过确认
+          if (exitRow) showRowConfirm(exitRow, exitRow._menuNode || exitNode, Array.prototype.slice.call(exitRow.children));
           return;
         }
-        clearTimeout(exitArmTimer);
         ipcRenderer.send('tray-menu:action', exitNode.action, undefined, true);
         requestClose();
       });
@@ -1399,20 +1619,21 @@
     }
   });
 
-  // 设置类节点：点选后保持浮窗打开以便连续调整，靠底部「完成」统一关窗。
+  // 设置类节点：点选后保持浮窗打开以便连续调整（改动即时写回主进程，没有「保存」动作）。
+  // 2026-12-02：keepOpen 项（checkbox/radio 勾选不关窗）同属设置语义——决定层底提示
+  // 是否带「改动自动保存」。
   function nodesHaveSettings(nodes) {
     return (nodes || []).some(function (n) {
-      return n && (n.type === 'slider' || n.type === 'theme' || n.type === 'background-pattern');
+      return n && (n.type === 'slider' || n.type === 'theme' || n.type === 'background-pattern' || n.keepOpen === true);
     });
   }
-  function footEl(showDone) {
+  // 层底提示（2026-12-02 小M：去掉「完成」按钮——不符合菜单设计规范）。固定一行安静的
+  // 文字：含设置类/keepOpen 节点的层提示「Esc 关闭 · 改动自动保存」，纯命令层只提示
+  // 「Esc 关闭」。关窗出口统一为 Esc / 失焦 / 再点托盘，不再有按钮。
+  function footEl(hasSettings) {
     const f = document.createElement('div');
     f.className = 'foot';
-    if (showDone) {
-      f.appendChild(makeDoneButton());
-    } else {
-      f.textContent = 'Esc 关闭 · 设置自动保存';
-    }
+    f.textContent = hasSettings ? 'Esc 关闭 · 改动自动保存' : 'Esc 关闭';
     return f;
   }
 
@@ -1425,7 +1646,7 @@
     el.appendChild(s);
     model.tail.forEach(function (n) {
       const row = document.createElement('div');
-      row.className = 'item';
+      row.className = 'item' + (n.danger === true ? ' danger' : ''); // 危险色钩子（2026-12-02）
       const ico = document.createElement('span');
       ico.className = 'g-ico';
       ico.innerHTML = GROUP_ICONS.power;
@@ -1433,8 +1654,10 @@
       label.className = 'label';
       label.textContent = n.label || '';
       row.appendChild(ico); row.appendChild(label);
+      row._menuNode = n; // 键盘可达（2026-12-02）：退出行同样进行可达性对账与层内方向键导航
+      applyRowA11y(row, n);
       if (n.action) {
-        row.addEventListener('click', function () {
+        bindRowActivation(row, function () { // 点击与 Enter / Space 共用（2026-12-02 键盘可达）
           if (closing) return;
           // 退出是破坏性动作：走就地二次确认，取消不关窗；确认才带令牌回传。
           if (n.confirm) {
@@ -1565,7 +1788,7 @@
   const WINDOW_CARD_GROUPS = [
     { title: '显示与语言', labels: ['语言 / Language', '隐藏模式', '自动隐藏倒计时'] },
     { title: '外观', types: ['theme', 'background-pattern'] },
-    { title: '数据', labels: ['历史上限', '自动打标签'] },
+    { title: '历史与标签', labels: ['历史上限', '自动打标签'] },
   ];
   function appendWindowCards(target, nodes) {
     const buckets = WINDOW_CARD_GROUPS.map(function () { return []; });
@@ -1595,8 +1818,8 @@
   }
 
   function select(key, pin) {
-    // 切到任何常规层都退出下钻态（submenu 分支自身保留）
-    if (key !== '__submenu__') submenuNode = null;
+    // 切到任何常规层都退出下钻态（submenu 分支自身保留）；返回栈一并清空
+    if (key !== '__submenu__') { submenuNode = null; submenuStack.length = 0; }
     if (pin) pinnedKey = key;
     // 11-30 小M「子窗口切换生硬，没有过渡动画」根因：
     //   ① innerHTML='' 让旧内容瞬间消失，只有入场没有出场 → 硬切感
@@ -1615,10 +1838,39 @@
       // 子菜单下钻层：返回行 + 父项 children（radio/checkbox 走既有 action 回传）
       const back = document.createElement('div');
       back.className = 'item submenu-back';
-      back.textContent = '← 返回';
-      back.addEventListener('click', function () {
+      // 「← 回到哪一层」（2026-12-02 收尾 F7）：此前显示本层属主名（在「自定义标签」层里显示
+      // 「← 自定义标签」），说的是「你在哪」，不含「回哪去」。改为返回目标层的名字：
+      // 二级以上下钻取返回栈顶 node 的 label（弹栈回去的那一级属主，如「← 自动打标签」）；
+      // 一级下钻取返回目标层的段名（submenuReturnKey 对应段：menu=菜单 / __rest__=更多 /
+      // 其余按 segments 的 label）。缺名字时退回「返回」。
+      let backTarget = '返回';
+      if (submenuStack.length) {
+        const top = submenuStack[submenuStack.length - 1];
+        if (top && top.node && top.node.label) backTarget = top.node.label;
+      } else {
+        const rk = submenuReturnKey || 'menu';
+        const segs = segments(model);
+        for (let i = 0; i < segs.length; i++) {
+          if (segs[i] && segs[i].key === rk) { backTarget = segs[i].label; break; }
+        }
+      }
+      back.textContent = '← ' + backTarget;
+      // 键盘可达（2026-12-02）：返回行可聚焦（tabIndex 0 / role button），Enter / Space 触发返回
+      back.tabIndex = 0;
+      if (typeof back.setAttribute === 'function') back.setAttribute('role', 'button');
+      back._backRow = true; // 层内方向键导航的首站（无 _menuNode，collectRows 收不到）
+      bindRowActivation(back, function () {
         if (closing) return;
         clearTimeout(hoverTimer); previewKey = null;
+        if (submenuStack.length) {
+          // 二级以上：弹栈回到上一级下钻层（仍是 __submenu__ 层，换回它的 children）
+          const prev = submenuStack.pop();
+          submenuNode = prev.node;
+          submenuReturnKey = prev.returnKey;
+          pinnedKey = '__submenu__';
+          select('__submenu__', true);
+          return;
+        }
         submenuNode = null;
         const rk = submenuReturnKey || 'menu';
         pinnedKey = rk;
@@ -1645,6 +1897,8 @@
       else children.forEach(function (n) { view.appendChild(renderNode(n)); });
       view.appendChild(footEl(nodesHaveSettings(children)));
     }
+    refreshDependentRows(); // 依赖置灰：整层渲染完再统一求值（控制者按本层节点找）
+    syncRowA11y(); // 键盘可达（2026-12-02）：置灰结果落到 tabIndex / aria-disabled
     syncSegStates();
     playViewEnter(); // 入场过渡：淡入 + 上浮（Web Animations API，无类名竞态）
     // 高度过渡：窗口须先一步到位到「新内容高」（主进程 setBounds），内容区再在已到位的
@@ -1692,6 +1946,105 @@
     }
   }
 
+  // ===== 依赖置灰 / 危险色 / 勾选态纠正（2026-12-02，与主进程约定 P-1 / P-2）=====
+  // view 内所有菜单行（含界面层卡片里的嵌套行）：行的 _menuNode 即 model 节点本身。
+  // 注意 el.children 在真实 DOM 是 HTMLCollection（没有 forEach），必须借 Array.prototype。
+  function collectRows(root) {
+    const out = [];
+    (function walk(el) {
+      Array.prototype.forEach.call((el && el.children) || [], function (c) {
+        if (!c) return;
+        if (c._menuNode) out.push(c);
+        if (c.children && c.children.length) walk(c);
+      });
+    })(root);
+    return out;
+  }
+  // model 全量节点（front / groups[].children / tail / rest 及嵌套 children），供按 label 查找
+  function allModelNodes() {
+    const out = [];
+    const take = function (list) {
+      (list || []).forEach(function (n) {
+        if (!n) return;
+        out.push(n);
+        if (Array.isArray(n.children)) take(n.children);
+      });
+    };
+    take(model.front);
+    model.groups.forEach(function (g) { take(g && g.children); });
+    take(model.tail);
+    take(model.rest);
+    return out;
+  }
+  function findNodeByLabel(label, list) {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] && list[i].label === label) return list[i];
+    }
+    return undefined;
+  }
+  // 该行是否不可点。带 dependsOn 的行以控制者的实时勾选态为准：控制者先在本层节点里按
+  // label 找，本层没有再退到整个 model（跨层依赖）；找到就看它勾没勾。主进程下发的
+  // disabled 只是菜单打开那一刻的快照（控制者当时关着 → disabled:true），若拿它短路，
+  // 用户在本次打开中重新勾上控制者后子行仍永久置灰，与「按 dependsOn 联动恢复可点」
+  // 的约定相反。仅在控制者找不到（dependsOn 写错：只损失置灰提示，不锁死功能）或没有
+  // dependsOn 时才看 disabled。
+  function dependencyBlocked(node, layerNodes) {
+    if (!node) return false;
+    if (node.dependsOn) {
+      const owner = findNodeByLabel(node.dependsOn, layerNodes || [])
+        || findNodeByLabel(node.dependsOn, allModelNodes());
+      if (owner) return owner.checked !== true;
+    }
+    return node.disabled === true;
+  }
+  // 点击闸门：置灰态以 refreshDependentRows 的实时求值（row._disabled）为准——带 dependsOn 的
+  // 行即使携带打开时的 disabled:true 快照，控制者勾上后也要能点；未经求值的行（直接
+  // renderNode 的 detached 行）才退回 node.disabled 快照。
+  function rowBlocked(row) {
+    const node = row._menuNode;
+    if (row._disabled !== undefined) return row._disabled === true;
+    return !!node && node.disabled === true;
+  }
+  function applyDependentState(row, layerNodes) {
+    const node = row._menuNode;
+    if (!node || (node.disabled !== true && !node.dependsOn)) return;
+    const blocked = dependencyBlocked(node, layerNodes);
+    row._disabled = blocked;
+    row.classList.toggle('disabled', blocked);
+    if (node.dependsOn) row.title = blocked ? '需先开启「' + node.dependsOn + '」' : '';
+  }
+  // 每层渲染完、每次 checkbox 点击后、每次勾选态补丁后调用：对 view 里带 disabled/dependsOn
+  // 的行重新求值（控制者的勾选态会变，置灰必须跟着变）。
+  function refreshDependentRows() {
+    const rows = collectRows(view);
+    const layerNodes = rows.map(function (r) { return r._menuNode; });
+    rows.forEach(function (row) { applyDependentState(row, layerNodes); });
+  }
+  // 勾选节点点击后的新选中态：checkbox 取反 / radio 恒 true / 其他 undefined
+  function nextCheckedOf(node) {
+    if (node.type === 'checkbox') return !node.checked;
+    if (node.type === 'radio') return true;
+    return undefined;
+  }
+  // 勾选态纠正（P-2）：主进程在动作失败回滚、或 DevTools 被直接关窗时下发
+  // Array<{ label, checked }>。按 label 改 model 节点，已渲染的行同步勾标与行底色，
+  // 依赖行随之重算。只纠正显示，不回传任何 IPC。
+  function applyStatePatch(list) {
+    if (!Array.isArray(list)) return;
+    list.forEach(function (p) {
+      if (!p || typeof p.label !== 'string') return;
+      const checked = p.checked === true;
+      allModelNodes().forEach(function (n) { if (n.label === p.label) n.checked = checked; });
+      collectRows(view).forEach(function (row) {
+        if (!row._menuNode || row._menuNode.label !== p.label || row._confirming) return;
+        row.classList.toggle('checked', checked);
+        const mark = row.querySelector('.mark');
+        if (mark) syncMark(mark, row._menuNode);
+      });
+    });
+    refreshDependentRows();
+  }
+
   // 渲染单个菜单节点：分组头（兼容保留，语义=切层）/ 分隔线 / 滑块 / 普通 / radio / checkbox
   function makeBackgroundPatternPicker() {
     const box = document.createElement('section');
@@ -1699,9 +2052,9 @@
     box.setAttribute('aria-label', '背景图案设置');
     box.innerHTML = '<div class="pattern-preset-grid" role="radiogroup" aria-label="选择背景图案"></div>' +
       '<div class="pattern-controls">' +
-      '<label>密度<span class="select-fallback" data-fallback="density"><select class="pattern-density"><option value="sparse">疏</option><option value="normal">标准</option><option value="dense">密</option></select><button type="button" class="select-fallback-trigger" tabindex="-1"></button><span class="select-fallback-menu" role="listbox"></span></span></label>' +
-      '<label>强度<span class="select-fallback" data-fallback="strength"><select class="pattern-strength"><option value="low">弱</option><option value="medium">标准</option><option value="noticeable">明显</option></select><button type="button" class="select-fallback-trigger" tabindex="-1"></button><span class="select-fallback-menu" role="listbox"></span></span></label>' +
-      '<label>图案颜色<span class="select-fallback" data-fallback="color-mode"><select class="pattern-color-mode"><option value="follow-accent">跟随主题色</option><option value="neutral">中性色</option></select><button type="button" class="select-fallback-trigger" tabindex="-1"></button><span class="select-fallback-menu" role="listbox"></span></span></label>' +
+      '<label>密度<span class="select-fallback" data-fallback="density"><select class="pattern-density"><option value="sparse">疏</option><option value="normal">标准</option><option value="dense">密</option></select><button type="button" class="select-fallback-trigger" tabindex="0"></button><span class="select-fallback-menu" role="listbox"></span></span></label>' +
+      '<label>强度<span class="select-fallback" data-fallback="strength"><select class="pattern-strength"><option value="low">弱</option><option value="medium">标准</option><option value="noticeable">明显</option></select><button type="button" class="select-fallback-trigger" tabindex="0"></button><span class="select-fallback-menu" role="listbox"></span></span></label>' +
+      '<label>图案颜色<span class="select-fallback" data-fallback="color-mode"><select class="pattern-color-mode"><option value="follow-accent">跟随主题色</option><option value="neutral">中性色</option></select><button type="button" class="select-fallback-trigger" tabindex="0"></button><span class="select-fallback-menu" role="listbox"></span></span></label>' +
       '</div>' +
       '<div class="pattern-preview-sample" aria-hidden="true"><i></i><i></i><i></i></div>' +
       '<div class="pattern-footer"><button class="pattern-reset">恢复默认</button><span class="pattern-status" aria-live="polite"></span></div>';
@@ -1779,7 +2132,9 @@
   // 破坏性动作就地二次确认（2026-11-30）：首次点只展开确认条，
   // 取消恢复原行；只有点「确认清空」才回传 action + confirmed=true。
   // 行内替换而不是弹窗：透明托盘窗不产生新窗口 / 不触发 resize（防闪）。
-  function showRowConfirm(row, node, restoreNodes) {
+  // checkedArg（2026-12-02）：带 confirm 的 checkbox/radio 的新选中态，确认后回传
+  // (action, checkedArg, true)；普通命令项（清空历史/退出）为 undefined，行为不变。
+  function showRowConfirm(row, node, restoreNodes, checkedArg) {
     if (row._confirming) return;
     row._confirming = true;
     row.classList.add('confirming');
@@ -1813,6 +2168,10 @@
       row.classList.remove('confirming');
       row.innerHTML = '';
       restoreNodes.forEach(function (el) { row.appendChild(el); });
+      // 焦点归还（2026-12-02 收尾 F9）：取消后焦点原本落在取消按钮上，按钮随确认条一起
+      // 被销毁，焦点丢到 body，键盘用户得重新 Tab 整棵树。还原原行后把焦点还给该行
+      // （行 tabIndex 为 0）；行已被重绘销毁时 focus 无害/不存在，这里按存在性安全忽略。
+      if (typeof row.focus === 'function') row.focus();
     };
     cancel.addEventListener('click', function (e) {
       if (e && e.stopPropagation) e.stopPropagation();
@@ -1824,7 +2183,10 @@
       row._confirming = 'done'; // 防连点：确认条只提交一次
       ok.disabled = true;
       cancel.disabled = true;
-      ipcRenderer.send('tray-menu:action', node.action, undefined, true);
+      // 收窗语义（2026-12-02）：带 confirm 的 checkbox 在关闭方向确认后走这里的
+      // requestClose 收窗是有意为之——关闭方向即清数据，收窗给强反馈；与
+      // keepOpen 的「连续调整、勾选不关窗」语义不同，不要统一成保持打开。
+      ipcRenderer.send('tray-menu:action', node.action, checkedArg, true);
       requestClose();
     });
 
@@ -1835,6 +2197,79 @@
     box.appendChild(actions);
     row.appendChild(box);
     if (cancel.focus) cancel.focus();
+  }
+
+  // ===== 键盘可达（2026-12-02）=====
+  // 菜单行 / 退出行 / 返回行都是没有 tabindex 的 div：Tab 进不去，Enter / Space 无效，
+  // 纯键盘用户只能停在段条。这里给行补齐可聚焦属性——不自动抢焦点（打开菜单时焦点行为
+  // 不变），只让焦点能到达、能用 Enter / Space 激活、能在层内移动。保留既有 focus-visible 焦点环。
+  // 可达性属性在三类时机对账：整层渲染完（select）、行激活后（bindRowActivation）、主进程
+  // 勾选态补丁后（tray-menu:state-patch 的只读监听）——勾选态 / 依赖置灰会在这三处变化。
+  function setRowAttr(row, name, value) {
+    if (typeof row.setAttribute !== 'function') return;
+    let cur = null;
+    if (typeof row.getAttribute === 'function') cur = row.getAttribute(name);
+    if (cur !== value) row.setAttribute(name, value);
+  }
+  function applyRowA11y(row, node) {
+    if (!row || !node) return;
+    // 被依赖置灰或 disabled 的行移出 Tab 序并标注 aria-disabled；其余行 tabIndex 0
+    const blocked = rowBlocked(row);
+    if (row.tabIndex !== (blocked ? -1 : 0)) row.tabIndex = blocked ? -1 : 0;
+    setRowAttr(row, 'role', node.type === 'checkbox' ? 'menuitemcheckbox'
+      : node.type === 'radio' ? 'menuitemradio' : 'menuitem');
+    if (node.type === 'checkbox' || node.type === 'radio') {
+      setRowAttr(row, 'aria-checked', node.checked === true ? 'true' : 'false');
+    }
+    if (node.hasSubmenu) setRowAttr(row, 'aria-haspopup', 'menu');
+    if (blocked) setRowAttr(row, 'aria-disabled', 'true');
+    else if (typeof row.removeAttribute === 'function') row.removeAttribute('aria-disabled');
+  }
+  function syncRowA11y() {
+    collectRows(view).forEach(function (row) { applyRowA11y(row, row._menuNode); });
+  }
+  // 点击与键盘激活共用同一处理函数：activate 即原点击处理体（语义不变），Enter / Space 调它，
+  // Space preventDefault 防页面滚动。激活后对账一次可达性属性。
+  function bindRowActivation(row, activate) {
+    const run = function () { activate(); syncRowA11y(); };
+    row.addEventListener('click', run);
+    row.addEventListener('keydown', function (e) { onRowKeydown(e, row, run); });
+  }
+  function onRowKeydown(e, row, activate) {
+    if (!e) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (e.preventDefault) e.preventDefault();
+      if (activate) activate();
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+      if (e.preventDefault) e.preventDefault();
+      moveRowFocus(row, e.key);
+    }
+  }
+  // 层内可聚焦的行：返回行（首站）+ 未置灰的菜单行（collectRows），按 DOM 顺序
+  function focusableRows() {
+    const list = [];
+    Array.prototype.forEach.call((view && view.children) || [], function (c) {
+      if (c && c._backRow && c.tabIndex !== -1) list.push(c);
+    });
+    collectRows(view).forEach(function (r) {
+      if (r.tabIndex !== -1 && !rowBlocked(r)) list.push(r);
+    });
+    return list;
+  }
+  // 方向键在层内行间移焦（首尾循环），Home / End 到首尾
+  function moveRowFocus(from, key) {
+    const list = focusableRows();
+    if (!list.length) return;
+    const i = list.indexOf(from);
+    let n;
+    if (key === 'Home') n = 0;
+    else if (key === 'End') n = list.length - 1;
+    else if (key === 'ArrowDown') n = i < 0 ? 0 : (i + 1) % list.length;
+    else n = i < 0 ? list.length - 1 : (i - 1 + list.length) % list.length;
+    const target = list[n];
+    if (target && typeof target.focus === 'function') target.focus();
   }
 
   function renderNode(node) {
@@ -1854,8 +2289,10 @@
       return makeFold('theme', '主题色', makeThemePicker());
     }
     const row = document.createElement('div');
-    row.className = 'item' + (node.checked ? ' checked' : ''); // 主题色适配：选中行浅底（固定窗口等 checkbox）
+    row.className = 'item' + (node.checked ? ' checked' : '')
+      + (node.danger === true ? ' danger' : ''); // 主题色适配：选中行浅底；danger：危险色钩子（2026-12-02）
     row._menuNode = node; // 同组 radio 互斥时定位兄弟节点
+    applyRowA11y(row, node); // 键盘可达（2026-12-02）：tabIndex / role / aria-checked
 
     const mark = document.createElement('span');
     syncMark(mark, node);
@@ -1870,22 +2307,43 @@
     // 2026-11-30 恢复：此前父项被降级成纯标签，children 没有渲染入口 → 子项无法点击。
     if (node.hasSubmenu && Array.isArray(node.children) && node.children.length) {
       row.classList.add('has-submenu');
-      row.addEventListener('click', function () {
-        if (closing) return;
+      bindRowActivation(row, function () { // 点击与 Enter / Space 共用（2026-12-02 键盘可达）
+        if (closing || rowBlocked(row)) return; // 依赖置灰：置灰的父项不可下钻
         clearTimeout(hoverTimer); previewKey = null;
+        // 已在下钻层里再下钻：先把当前级压栈，返回键才能逐级弹回
+        if (submenuNode) submenuStack.push({ node: submenuNode, returnKey: submenuReturnKey });
         submenuNode = node;
-        submenuReturnKey = pinnedKey;
+        submenuReturnKey = pinnedKey !== '__submenu__' ? pinnedKey : submenuReturnKey;
         pinnedKey = '__submenu__';
         select('__submenu__', true);
       });
     }
     if (node.action) {
-      row.addEventListener('click', function () {
-        if (closing) return;
-        // 破坏性动作：首次点击只展开就地确认，绝不直接回传 action（也更不关窗）。
+      bindRowActivation(row, function () { // 点击与 Enter / Space 共用（2026-12-02 键盘可达）
+        if (closing || rowBlocked(row)) return; // 依赖置灰：不可点
+        // 破坏性动作 / 带 confirm 的开关：关闭方向首次点击只展开就地确认，绝不直接回传 action（也不关窗）。
+        // 存量开关就地确认（2026-12-02）：勾选项把「新选中态」先算好交给确认条（checkbox 取反 /
+        // radio 恒 true / 普通项 undefined），确认后才回传 (action, 新选中态, true)；确认前不做
+        // 本地翻转，取消才能零痕迹还原。此前确认条一律回传 undefined → 主进程 fn() 无参 →
+        // click(menuItem) 读 checked 抛 TypeError 被吞，带确认的开关永远切不动。
+        // 方向契约（2026-12-02 收尾 F1）：主进程三开关无条件附 confirm 后，checkbox 仅在「本次
+        // 点击的新选中态为 false」（关闭方向，会清数据）才走就地确认；开启方向不弹、不关窗
+        // （keepOpen），就地翻转后带确认令牌直接回传——必须带 true 过主进程 _trayConfirmActions
+        // 兜底闸，否则开启方向会被当作未确认丢弃。radio（新选中态恒 true）与普通命令项
+        // （undefined）维持原确认行为，历史带 confirm 的 radio 不受影响。
         if (node.confirm) {
           if (row._confirming) return;
-          showRowConfirm(row, node, Array.prototype.slice.call(row.children));
+          const nextChecked = nextCheckedOf(node);
+          if (node.type === 'checkbox' && nextChecked !== false) {
+            node.checked = nextChecked;
+            syncMark(mark, node);
+            row.classList.toggle('checked', node.checked); // 主题色适配：开启方向同步行浅底
+            refreshDependentRows(); // 控制者勾选态变了：本层依赖行重新求值
+            ipcRenderer.send('tray-menu:action', node.action, nextChecked, true);
+            if (!node.keepOpen) requestClose(); // 与直传路径同口径：keepOpen 默认保持打开
+            return;
+          }
+          showRowConfirm(row, node, Array.prototype.slice.call(row.children), nextChecked);
           return;
         }
         // checkbox/radio：把新的选中态随 action 回传主进程，供 click(menuItem) 读取。
@@ -1916,6 +2374,7 @@
             }
           }
         }
+        if (node.type === 'checkbox') refreshDependentRows(); // 控制者勾选态变了：本层依赖行重新求值
         ipcRenderer.send('tray-menu:action', node.action, checkedArg);
         // 调试开关勾选后保持菜单打开（2026-12-01）：便于连续勾选主面板/桌宠/托盘菜单
         // 三个 DevTools 项，不必每勾一个就右键重开菜单。其余项维持点完即关。
@@ -1948,7 +2407,77 @@
     return head;
   }
 
+  // ===== 重开保持当前层（2026-12-02）=====
+  // 当前下钻路径（label 序列）：返回栈各级 node 的 label + 当前 submenuNode 的 label。
+  // 不在下钻层、或任一级缺 label 时返回 null（无法按 label 找回）。
+  function drillLabelPath() {
+    if (pinnedKey !== '__submenu__' || !submenuNode) return null;
+    const labels = submenuStack.map(function (s) { return s && s.node ? s.node.label : null; })
+      .concat([submenuNode.label]);
+    const ok = labels.every(function (l) { return typeof l === 'string' && l.length > 0; });
+    return ok ? labels : null;
+  }
+  // 新 model 里找路径首节点：rest / front / tail 与各分组 children 里递归找，返回节点及所在桶
+  // 对应的层 key（顶层父项在哪个桶，返回键就是哪一层：分组 key / __rest__ / menu）。
+  function findTopNodeByLabel(label) {
+    const scan = function (list, key) {
+      list = Array.isArray(list) ? list : [];
+      for (let i = 0; i < list.length; i++) {
+        const n = list[i];
+        if (!n) continue;
+        if (n.label === label) return { node: n, key: key };
+        if (Array.isArray(n.children)) {
+          const deep = scan(n.children, key);
+          if (deep) return deep;
+        }
+      }
+      return null;
+    };
+    let hit = scan(model.rest, '__rest__') || scan(model.front, 'menu') || scan(model.tail, 'menu');
+    if (hit) return hit;
+    for (let i = 0; i < model.groups.length; i++) {
+      const g = model.groups[i];
+      if (!g) continue;
+      hit = scan(g.children, g.key);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  // 按路径在新 model 里逐级找回下钻态（首个 label 在各桶里找，其后每级在上一级的 children 里找）；
+  // 找不到下钻路径时退到仍有效的原段。返回是否已恢复（恢复时内部已 select）。
+  function restoreLayer(prevPinned, path) {
+    if (path && path.length) {
+      const top = findTopNodeByLabel(path[0]);
+      if (top) {
+        const nodes = [top.node];
+        for (let i = 1; i < path.length; i++) {
+          const parent = nodes[i - 1];
+          const next = findNodeByLabel(path[i], Array.isArray(parent.children) ? parent.children : []);
+          if (!next) break;
+          nodes.push(next);
+        }
+        const leaf = nodes[nodes.length - 1];
+        // 末级已被掏空（没有 children）时按 label 仍找得到，但恢复进去只剩一个返回行——不恢复
+        if (nodes.length === path.length && Array.isArray(leaf.children) && leaf.children.length) {
+          // 与逐级下钻同构：栈里每级都记着顶层父项所在的层，返回键逐级弹回后落回该层
+          submenuStack.length = 0;
+          for (let i = 0; i < nodes.length - 1; i++) submenuStack.push({ node: nodes[i], returnKey: top.key });
+          submenuNode = nodes[nodes.length - 1];
+          submenuReturnKey = top.key;
+          select('__submenu__', true);
+          return true;
+        }
+      }
+    }
+    if (prevPinned !== '__submenu__' && segments(model).some(function (s) { return s.key === prevPinned; })) {
+      select(prevPinned, true);
+      return true;
+    }
+    return false;
+  }
+
   function render(cfg) {
+    cancelCloseTimer();
     if (cfg && cfg.pinned !== undefined) opacity.pinned = cfg.pinned;
     if (cfg && cfg.passthrough !== undefined) opacity.passthrough = cfg.passthrough;
     if (cfg && 'themeColor' in cfg) themeColor = normalizeHex(cfg.themeColor);
@@ -1961,16 +2490,34 @@
     resetMeasureCache(); // 每次 init 强制首发：弹出握手依赖 resize 消息，去抖不得拦隐藏态首发
     closing = false;
     if (card.classList) card.classList.remove('pop-in', 'pop-out');
+    // 重开保持当前层（2026-12-02）：菜单开着时再右击托盘，主进程重发 tray-menu:init，此前无条件
+    // 回菜单层，用户正勾到一半的层（如自动打标签）丢失。打开态下先记下当前层与下钻路径，新
+    // model 出来后能按原路径找回就留在原层（restoreLayer 内部完成 select）；找不到再退到仍有效
+    // 的原段；都不行才回菜单层。非打开态（正常重新弹出）保持每次从菜单层开始。
+    const reopen = menuOpen;
+    const prevPinned = pinnedKey;
+    const drillPath = reopen ? drillLabelPath() : null;
     model = compose(cfg && Array.isArray(cfg.items) ? cfg.items : []);
-    buildSegBar(model); // 重建段条（分组随 payload 增减：桌宠项按模式门控等）
-    pinnedKey = 'menu'; // 每次弹出回菜单层
+    // 先清 previewKey 再重建段条（2026-12-02）：buildSegBar 内部会按当时的 previewKey 给段按钮挂
+    // preview 描边，若后置清空则残留类名不再刷新——悬停预览后失焦重开即复现，顺序不可对调。
     previewKey = null;
+    clearTimeout(hoverTimer); // 旧段条的悬停定时器不得在重绘后把层切到预览
     hoverTimer = null;
-    select('menu', false);
+    buildSegBar(model); // 重建段条（分组随 payload 增减：桌宠项按模式门控等）
+    if (!(reopen && restoreLayer(prevPinned, drillPath))) {
+      pinnedKey = 'menu'; // 每次弹出回菜单层
+      select('menu', false);
+    }
     measure();
+    menuOpen = true;
   }
 
   ipcRenderer.on('tray-menu:init', function (_e, cfg) { render(cfg); });
+  // 勾选态纠正（P-2，2026-12-02）：主进程动作失败回滚 / DevTools 被直接关窗时同步勾选态
+  ipcRenderer.on('tray-menu:state-patch', function (_e, list) { applyStatePatch(list); });
+  // 键盘可达（2026-12-02）：补丁改了勾选态 / 依赖置灰，行的 aria-checked / tabIndex / aria-disabled
+  // 跟着对账。另挂一个只读监听而不改 applyStatePatch（核心区）；监听按注册顺序先后执行。
+  ipcRenderer.on('tray-menu:state-patch', function () { syncRowA11y(); });
   ipcRenderer.on('tray-menu:measured', function () {
     // 关窗链路仍在途的陈旧应答：不重播入场动画、更不回发 show-measured（否则 Esc 关的窗又弹出）。
     if (closing) return;
@@ -2052,6 +2599,7 @@
     if (document.hidden) {
       clearTimeout(hoverTimer);
       hoverTimer = null;
+      menuOpen = false; // 重开保持当前层（2026-12-02）：失焦隐藏走这条，下一次弹出从菜单层开始
     }
   });
 

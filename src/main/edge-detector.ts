@@ -1159,10 +1159,17 @@ class EdgeDetector {
     return this._pinnedOpacity;
   }
 
-  setPinned(pinned: boolean): void {
+  setPinned(pinned: boolean, opts?: { restoreStateOnly?: boolean }): void {
     this.isPinned = Boolean(pinned);
     this._appliedOpacity = null;
     this._syncWindowOpacity(); // 规则 1：固定 → 80%；取消固定 → 按当前状态回归
+    // 启动恢复（2026-12-02）：restoreStateOnly 只落内存态后即返回，不弹窗不拉顶——
+    // 启动时面板应保持隐藏，首次唤出即按固定语义（不自动隐藏）工作；
+    // 置顶等级窗口创建时已设（HWND_TOPMOST），无需在此重申。
+    if (opts && opts.restoreStateOnly) {
+      console.log('[EdgeDetector] 启动恢复固定态：' + this.isPinned);
+      return;
+    }
     if (this.isPinned) {
       // 固定时立即终止倒计时和推出动画，并确保面板恢复完整显示。
       this._cancelHideTimer();
