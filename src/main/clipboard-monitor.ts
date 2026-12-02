@@ -93,6 +93,14 @@ interface MonitorHistoryItem {
   length?: number;
   links?: string[] | null;
   tags?: string[] | null;
+  /**
+   * 标签来源与置信度（2026-12-02 标签适配 P0；key 为标签 id，与 tags 数组对应）。
+   * source=rule 为规则确定标签，source=semantic 为语义概率标签；无此字段的旧数据
+   * 一律按 rule 处理，避免误删规则标签。
+   */
+  tagMeta?: Record<string, TagMetaEntry>;
+  /** 语义底座给出的 Todo 候选强度（0~100；2026-12-02），随条目持久化 */
+  semanticScore?: number;
   dataUrl?: string;
   /** 缩略图 dataUrl（2026-10-22 IPC 载荷瘦身：渲染层列表只收缩略图，全图留主进程） */
   thumbnail?: string;
@@ -106,6 +114,17 @@ interface MonitorHistoryItem {
   path?: string;
   html?: string;
   plainText?: string;
+}
+
+/** 标签来源项（2026-12-02 标签适配 P0） */
+type TagMetaEntry = { source: 'rule' | 'semantic'; score?: number };
+
+/** 规则识别产出的 tags → 来源元数据（全部 rule）；无命中/异常返回 undefined */
+function makeRuleTagMeta(tags: unknown): Record<string, TagMetaEntry> | undefined {
+  if (!Array.isArray(tags) || tags.length === 0) return undefined;
+  const meta: Record<string, TagMetaEntry> = {};
+  for (const t of tags) if (typeof t === 'string') meta[t] = { source: 'rule' };
+  return Object.keys(meta).length > 0 ? meta : undefined;
 }
 
 /** 标签识别选项（托盘「自动打标签」下发形态） */
@@ -581,6 +600,7 @@ class ClipboardMonitor {
         } catch (err) {
           console.warn('[Monitor] computeTags failed:', (err as Error).message);
         }
+        const tagMeta = makeRuleTagMeta(tags);
         return {
           ...base,
           type: 'text',
@@ -592,6 +612,7 @@ class ClipboardMonitor {
           length: text.length,
           ...(links ? { links } : {}),
           ...(tags !== undefined ? { tags } : {}),
+          ...(tagMeta ? { tagMeta } : {}),
         };
       }
       case 'image': {
@@ -746,6 +767,111 @@ class ClipboardMonitor {
     this.history = r.items;
     this._persist();
     return { ok: true, pinned: r.pinned, count: r.count };
+  }
+
+  /**
+   * 合并语义底座结果（2026-12-02；P0 标签适配升级）：
+   *   - 幂等：先剔除 tagMeta 中旧的 semantic 来源标签，再写入本次结果；
+   *   - 规则优先：rule 来源标签与无 meta 的旧数据标签一律保留，语义不得覆盖；
+   *   - tagMeta 记录每个标签的来源与分数，支持开关关闭时精确回退；
+   *   - 异步到达时条目可能已被删除，静默忽略。
+   * @param tagScores 语义标签各自的置信度（0~100），可选；缺省时只记来源不记分数
+   */
+  applySemanticResult(id: string, tags: unknown, score: unknown, tagScores?: unknown): boolean {
+    const item = this.history.find(h => h.id === id);
+    if (!item) return false;
+    const semanticTags = Array.isArray(tags) ? tags.filter((t): t is string => typeof t === 'string') : [];
+    const previous = item.tagMeta && typeof item.tagMeta === 'object' ? item.tagMeta : null;
+    const meta: Record<string, TagMetaEntry> = {};
+    // 保留规则来源，以及无 meta 的旧数据标签（保守：一律视作 rule）
+    const kept: string[] = [];
+    for (const t of Array.isArray(item.tags) ? item.tags : []) {
+      if (previous && previous[t] && previous[t].source === 'semantic') continue;
+      kept.push(t);
+      if (previous && previous[t]) meta[t] = previous[t];
+      else if (typeof t === 'string') meta[t] = { source: 'rule' };
+    }
+    const scoreMap = tagScores && typeof tagScores === 'object' ? tagScores as Record<string, unknown> : null;
+    for (const t of semanticTags) {
+      const s = scoreMap && scoreMap[t];
+      meta[t] = typeof s === 'number' && Number.isFinite(s)
+        ? { source: 'semantic', score: s }
+        : { source: 'semantic' };
+    }
+    const merged = Array.from(new Set([...kept, ...semanticTags]));
+    if (merged.length > 0) item.tags = merged;
+    if (Object.keys(meta).length > 0) item.tagMeta = meta;
+    if (typeof score === 'number' && Number.isFinite(score)) item.semanticScore = score;
+    this._persist();
+    return true;
+  }
+
+  /**
+   * 回退语义标签（2026-12-02 P0；同日托盘解耦）：标签开关关闭时只清 semantic 来源的
+   * 标签，rule 来源保留；单项关闭时按 ids 精确清。
+   * ⚠️ 不碰 semanticScore —— Todo 打分与标签是两个消费者，归「AI 语义识别」独立开关管。
+   * @param ids 待清除的标签 id；undefined = 清除全部 semantic 来源
+   * @returns 发生改动的条目数
+   */
+  clearSemanticTags(ids?: string[]): number {
+    const only = Array.isArray(ids) ? ids : null;
+    let changed = 0;
+    for (const item of this.history) {
+      if (!item || !item.tagMeta || typeof item.tagMeta !== 'object') continue;
+      const nextMeta: Record<string, TagMetaEntry> = {};
+      const nextTags: string[] = [];
+      let touched = false;
+      for (const t of Array.isArray(item.tags) ? item.tags : []) {
+        const m = item.tagMeta[t];
+        const isSemantic = m && m.source === 'semantic';
+        const inScope = isSemantic && (!only || only.indexOf(t) !== -1);
+        if (inScope) {
+          touched = true;
+          continue;
+        }
+        nextTags.push(t);
+        if (m) nextMeta[t] = m;
+      }
+      if (!touched) continue;
+      item.tags = nextTags.length > 0 ? nextTags : null;
+      item.tagMeta = Object.keys(nextMeta).length > 0 ? nextMeta : undefined;
+      changed++;
+    }
+    if (changed > 0) this._persist();
+    return changed;
+  }
+
+  /**
+   * 清除全部语义结果（2026-12-02 托盘独立开关）：AI 语义识别关闭时调用，
+   * 同时清 semantic 来源标签与 Todo 打分；rule 标签保留。关闭后既有打标不残留，
+   * 重开时新入库条目重新分析。
+   * @returns 发生改动的条目数
+   */
+  clearSemanticResults(): number {
+    let changed = 0;
+    for (const item of this.history) {
+      if (!item) continue;
+      let touched = false;
+      if (typeof item.semanticScore === 'number') {
+        delete item.semanticScore;
+        touched = true;
+      }
+      if (item.tagMeta && typeof item.tagMeta === 'object') {
+        const nextMeta: Record<string, TagMetaEntry> = {};
+        const nextTags: string[] = [];
+        for (const t of Array.isArray(item.tags) ? item.tags : []) {
+          const m = item.tagMeta[t];
+          if (m && m.source === 'semantic') { touched = true; continue; }
+          nextTags.push(t);
+          if (m) nextMeta[t] = m;
+        }
+        item.tags = nextTags.length > 0 ? nextTags : null;
+        item.tagMeta = Object.keys(nextMeta).length > 0 ? nextMeta : undefined;
+      }
+      if (touched) changed++;
+    }
+    if (changed > 0) this._persist();
+    return changed;
   }
 
   /**

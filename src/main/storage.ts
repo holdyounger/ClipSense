@@ -500,6 +500,30 @@ class HistoryStorage {
     this._writeConfig({ altPassTipShown: true });
   }
 
+  /**
+   * AI 语义识别总开关（2026-12-02 托盘解耦）：独立于「自动打标签」，
+   * 控制语义底座（Todo 打分 + 语义标签）是否运行。缺省 true（存量用户保持启用）。
+   */
+  getSemanticEnabled(): boolean {
+    return this._readConfig().semanticEnabled !== false;
+  }
+
+  setSemanticEnabled(enabled: boolean): void {
+    this._writeConfig({ semanticEnabled: !!enabled });
+  }
+
+  /**
+   * AI 语义标签开关（2026-12-02 托盘子菜单优化）：独立于「AI 智能识别」总开关，
+   * 只控制语义标签产出；关闭时引擎照跑、Todo 打分保留。缺省 true。
+   */
+  getSemanticTagsEnabled(): boolean {
+    return this._readConfig().semanticTagsEnabled !== false;
+  }
+
+  setSemanticTagsEnabled(enabled: boolean): void {
+    this._writeConfig({ semanticTagsEnabled: !!enabled });
+  }
+
   /** 桌宠舞台位置（P0 spike）：缺省 null = 从未拖拽过（用默认右下定位） */
   getPetPosition(): { x: number; y: number } | null {
     const raw = this._readConfig().petPosition;

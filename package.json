@@ -28,8 +28,10 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "@huggingface/tokenizers": "^0.2.0",
     "@pixiv/three-vrm": "^3.5.5",
     "koffi": "^3.1.6",
+    "onnxruntime-web": "^1.31.1",
     "three": "^0.186.1"
   },
   "build": {
@@ -46,7 +48,8 @@
     ],
     "asarUnpack": [
       "node_modules/koffi/**",
-      "node_modules/@koromix/**"
+      "node_modules/@koromix/**",
+      "node_modules/onnxruntime-web/dist/**"
     ],
     "win": {
       "target": "nsis",
