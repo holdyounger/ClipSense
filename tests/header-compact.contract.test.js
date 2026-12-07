@@ -33,7 +33,10 @@ describe('头部紧凑命令带 DOM', () => {
 
   test('筛选浮层独立于命令带，复用 tagFilter 与 role=dialog', () => {
     assert.match(html, /class="filter-popover" id="filterPopover" hidden/);
-    assert.match(html, /role="dialog" aria-label="标签筛选"/);
+    // 2026-12-07 类型快捷筛选（spec R12）：aria-label 不再写死中文，改由 applyStaticText 经 i18n 接管。
+    // 语义不变——浮层仍是带可访问名称的 dialog；并追加守卫：不得回退为写死文案。
+    assert.match(html, /role="dialog" aria-label="[^"]+"/);
+    assert.doesNotMatch(html, /aria-label="标签筛选"/, '筛选文案应走 i18n，不得写死中文');
     assert.match(html, /id="tagFilter"/);
     assert.match(html, /id="filterBadge"/);
   });

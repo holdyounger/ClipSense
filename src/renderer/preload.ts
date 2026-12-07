@@ -68,6 +68,21 @@ interface TagSettingsEvent {
   tags: Record<string, boolean>;
 }
 
+/** 筛选直达项配置（get-quick-access-config / quick-access-changed 频道，2026-12-07） */
+interface QuickAccessEvent {
+  image: boolean;
+  link: boolean;
+  file: boolean;
+  pinned: boolean;
+}
+
+/** 主面板 UI 元素显隐配置（get-panel-ui-config / panel-ui-changed 频道，2026-12-07 小M 拍板） */
+interface PanelUiConfigEvent {
+  showStatsBadge: boolean;
+  showDateGroups: boolean;
+  showTagChips: boolean;
+}
+
 /** 通用 IPC 结果（主进程 handler 返回的 { ok, error } 形态） */
 interface IpcResult {
   ok?: boolean;
@@ -213,6 +228,18 @@ const clipboardAPI = {
     ipcRenderer.invoke('get-tag-settings') as Promise<TagSettingsEvent>,
   onTagSettingsUpdated: (callback: (settings: TagSettingsEvent) => void): void =>
     subscribe<TagSettingsEvent>('tag-settings-updated', callback),
+
+  // ========== 筛选直达项配置（2026-12-07：托盘「界面·筛选直达项」可配，实时生效） ==========
+  getQuickAccessConfig: (): Promise<QuickAccessEvent> =>
+    ipcRenderer.invoke('get-quick-access-config') as Promise<QuickAccessEvent>,
+  onQuickAccessChanged: (callback: (cfg: QuickAccessEvent) => void): void =>
+    subscribe<QuickAccessEvent>('quick-access-changed', callback),
+
+  // 面板元素显隐配置（2026-12-07 小M 拍板）：启动拉取 + 托盘变更广播，同 quick-access 模式
+  getPanelUiConfig: (): Promise<PanelUiConfigEvent> =>
+    ipcRenderer.invoke('get-panel-ui-config') as Promise<PanelUiConfigEvent>,
+  onPanelUiChanged: (callback: (cfg: PanelUiConfigEvent) => void): void =>
+    subscribe<PanelUiConfigEvent>('panel-ui-changed', callback),
 
   // ========== 新条目动画：贴边态触发条脉冲（2026-09-11，方案 B） ==========
   // 渲染层在面板隐藏（贴边收起）期间收到新内容时通知一次；主进程对 triggerWindow

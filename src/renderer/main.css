@@ -789,7 +789,11 @@ body.mod-pass .hint {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 10px 12px 10px 18px;
+  /* 上下 10→8（2026-12-04 小M「item 大小可以优化一下」）：纵 padding 占最小卡高
+     ~34%（20/58px），是最大可压缩项；压后最小可点高 ~54px 仍高于 44px 可点标准。
+     480px 固定面板内每屏多露出 ~4px×可见条数，密度方向与既有压缩（hint 42→26、
+     footer 4→2、筛选 8→4）一致，保持 4px 网格（8px）。左右 12/18 与 margin 6 不动。 */
+  padding: 8px 12px 8px 18px;
   margin-bottom: 6px;
   background: var(--card);
   border: 1px solid var(--border);
@@ -802,7 +806,7 @@ body.mod-pass .hint {
      完整布局+绘制；contain-intrinsic-size 以单卡实测高估滚动总高（auto 前缀记忆已见
      尺寸，滚回不跳条）。可见条目的悬停/磁吸/hover 恢复照常，无回归面。 */
   content-visibility: auto;
-  contain-intrinsic-size: auto 86px;
+  contain-intrinsic-size: auto 82px; /* 86→82（2026-12-04）：随上下 padding -4 同步收紧，维持高估口径 */
 }
 
 /* 悬停条目恢复完全不透明（2026-09-30 小M）：窗口半透明时悬停的条目以 100% 实心
@@ -2830,6 +2834,87 @@ body.mod-pass .hint {
 .filter-popover .tag-filter-chip { border-radius: 20px; padding: 2px 10px; }
 @media (prefers-reduced-motion: reduce) {
   .filter-popover { animation: none !important; }
+}
+
+/* ==================== 类型快捷筛选（2026-12-07 spec R1/R2/R9/R10） ====================
+   命令带图片直达按钮 + 浮层内类型分区 + 筛选空态/提示行。
+   约束：不动 header 32/40 常量、不动命令带 34px 高度；直达按钮与 ⌕/筛选同为 26px 高。 */
+/* 直达按钮组容器（2026-12-07 交互层级修正）：图片/文件/置顶三按钮同组，4px 网格间距；
+   order 3 与筛选触发器同段（组内源顺序即视觉顺序），搜索展开时整组让位 */
+.cmd-row .type-quick-group { order: 3; display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+/* 组内直达按钮：尺寸/描边与 .search-toggle 同款（26×26），沿用单按钮时代样式 */
+.cmd-row .type-quick-btn {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--muted);
+  cursor: pointer;
+  position: relative;
+}
+.cmd-row .type-quick-icon { width: 15px; height: 15px; }
+.cmd-row .type-quick-btn:hover { border-color: var(--accent-hover); color: var(--text); background: var(--accent-soft); }
+/* 激活态（对应维度筛中，2026-12-07 扩为三按钮共用）：与筛选徽标 has-filter 同色系，一眼可辨且不刺眼 */
+.cmd-row .type-quick-btn.active {
+  border-color: var(--accent-hover);
+  color: #cfc7ff;
+  background: rgba(108, 92, 231, 0.28);
+}
+/* 搜索展开时整组让位（与筛选触发器让位规则一致，避免命令带拥挤；2026-12-07 由单按钮改为组容器） */
+.cmd-row.search-expanded .type-quick-group { display: none; }
+
+/* 浮层内分区标题：类型 / 标签 两组的轻量分隔 */
+.filter-section-head {
+  font-size: 10px;
+  color: var(--muted);
+  margin: 6px 0 5px;
+  letter-spacing: 0.4px;
+}
+.filter-section-head:first-of-type { margin-top: 0; }
+/* 类型分区：固定 5 个 chip，不滚动；与标签分区留出间距 */
+.filter-popover .type-filter {
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: none;
+  overflow: visible;
+  min-height: 0;
+  margin-bottom: 2px;
+}
+/* 标签分区无 chip 被隐藏时，其标题一并隐藏（JS 控制 hidden，此处于兜底不占位） */
+.filter-section-head[hidden] { display: none; }
+
+/* 筛选空态：复用 .empty 的排版，按钮沿 .clear-search-btn 的位置与风格 */
+.empty--filter { padding-bottom: 34px; }
+.clear-filters-btn {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-top: 34px;
+  padding: 3px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent-hover) 45%, transparent);
+  border-radius: 12px;
+  background: rgba(108, 92, 231, 0.16);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+.clear-filters-btn:hover { background: rgba(108, 92, 231, 0.3); }
+
+/* 「置顶区有命中但普通区无匹配」提示行：轻量、不抢条目视觉 */
+.filter-no-match {
+  padding: 8px 10px;
+  margin: 2px 0 6px;
+  border: 1px dashed color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
 }
 
 /* ==================== 筛选浮层层级 + item 视觉二次对齐（2026-12-01 实机反馈） ====================

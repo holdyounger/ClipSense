@@ -92,14 +92,59 @@
         <span class="view-switch-label" id="viewSwitchLabel">剪贴板</span>
         <span class="todo-tab-count zero" id="todoTabCount">0</span>
       </button>
-      <button id="filterTrigger" class="filter-trigger" type="button" aria-expanded="false" aria-haspopup="true" title="标签筛选">
+      <!-- 类型快捷筛选·直达按钮组（2026-12-07 交互层级修正）：图片/文件/置顶三个语义直达，
+           各自与浮层对应 chip 同态双视图；点亮的直达再点一次=取消回「全部」（与 chip 行为一致）。
+           文本是默认态不设直达；时间是范围筛选留在浮层。
+           源顺序位于 filterTrigger 之前，既有锚点 search-bar → viewSwitch → filterTrigger → list 不变 -->
+      <div id="typeQuickGroup" class="type-quick-group" role="group" aria-label="快捷筛选">
+        <button id="typeQuickImage" class="type-quick-btn" type="button" aria-pressed="false" title="只看图片">
+          <svg class="type-quick-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <rect x="3" y="4.5" width="18" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/>
+            <circle cx="8.5" cy="9.5" r="1.6" fill="currentColor"/>
+            <path d="M4 17.5l5-5 3.5 3.5 3-3 4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <!-- 链接直达（2026-12-07 调研落地）：复用 link 标签规则筛选，与浮层「链接」chip 同态双视图；
+             link 标签被停用/不可用时由渲染层按配置不渲染（默认展示，配置键 quickAccessLink） -->
+        <button id="typeQuickLink" class="type-quick-btn" type="button" aria-pressed="false" title="只看链接">
+          <svg class="type-quick-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <path d="M10.5 13.5a4.2 4.2 0 0 0 6 0l3-3a4.24 4.24 0 1 0-6-6l-1.2 1.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <path d="M13.5 10.5a4.2 4.2 0 0 0-6 0l-3 3a4.24 4.24 0 1 0 6 6l1.2-1.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button id="typeQuickFile" class="type-quick-btn" type="button" aria-pressed="false" title="只看文件">
+          <svg class="type-quick-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <path d="M6.5 3.5h7L18 8v12a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 20V5a1.5 1.5 0 0 1 1.5-1.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+            <path d="M13.5 3.5V8H18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <button id="typeQuickPinned" class="type-quick-btn" type="button" aria-pressed="false" title="只看置顶">
+          <svg class="type-quick-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <path d="M8.5 3.5h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <path d="M10 3.5v5l-2.9 4.4a1 1 0 0 0 .84 1.6h8.12a1 1 0 0 0 .84-1.6L14 8.5v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M12 14.5v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <button id="filterTrigger" class="filter-trigger" type="button" aria-expanded="false" aria-haspopup="true" title="筛选">
         <span id="filterBadge" class="filter-badge">筛选</span>
       </button>
     </div>
     <!-- 标签筛选浮层（2026-12-01）：absolute 定位覆盖列表顶部，零 layout shift；
          复用 #tagFilter 与 .tag-filter-chip 委托，renderTagFilter 几乎零改 -->
-    <div class="filter-popover" id="filterPopover" hidden role="dialog" aria-label="标签筛选">
-      <div class="filter-popover-head" id="filterPopoverHead">标签筛选</div>
+    <!-- 类型快捷筛选（2026-12-07 spec R1）：#typeFilter 是 #tagFilter 的兄弟容器（非子容器），
+         源顺序在前 → 视觉上位于标签分区上方；类型分区恒显示，浮层不再为空（D-05）。
+         文案（title / aria-label / 标题）由 applyStaticText 经 i18n 接管，此处为 zh 兜底 -->
+    <div class="filter-popover" id="filterPopover" hidden role="dialog" aria-label="筛选">
+      <div class="filter-popover-head" id="filterPopoverHead">筛选</div>
+      <div class="filter-section-head" id="typeFilterHead">类型</div>
+      <div class="tag-filter type-filter" id="typeFilter"></div>
+      <!-- 筛选维度扩展（2026-12-07）：时间段 + 置顶分区，与类型分区同构（恒显示、交集叠加） -->
+      <div class="filter-section-head" id="timeFilterHead">时间</div>
+      <div class="tag-filter time-filter" id="timeFilter"></div>
+      <div class="filter-section-head" id="pinFilterHead">置顶</div>
+      <div class="tag-filter pin-filter" id="pinFilter"></div>
+      <div class="filter-section-head" id="tagFilterHead">标签</div>
       <div class="tag-filter" id="tagFilter"></div>
     </div>
     <!-- 单一列表容器（2026-12-01）：剪贴板/待办共用同一块区域，开关切换时原地重绘，不再靠 hidden 切两个 <main> -->

@@ -285,21 +285,33 @@ describe('待办行内编辑·行为契约（真执行 main.ts）', () => {
     dueInput.value = '明天 下午3点';
     const highBtn = findAll(editingRow, 'todo-edit-pr-btn').find((b) => b.dataset.priority === 'high');
     highBtn.dispatch('click');
+    const tBefore = Date.now(); // （2026-12-03）parseTodo 以运行时刻为「现在」，跨天抖动容差用
     findByClass(editingRow, 'todo-edit-save').dispatch('click');
     await flushAsync();
+    const tAfter = Date.now();
     assert.equal(window._todoCalls.length, 1, '应恰好调用一次 setItemTodo');
     const { id, todo } = window._todoCalls[0];
     assert.equal(id, 't2');
-    assert.deepEqual(todo, {
+    // （2026-12-03）dueAt 存在性先单独断言，再以占位符比对全量形态
+    assert.equal(typeof todo.dueAt, 'number', '保存应写入绝对到期时间 dueAt');
+    assert.deepEqual({ ...todo, dueAt: '<DUE_AT>' }, {
       title: '新标题（已编辑）', // 去首尾空格
       dueText: '明天下午3点',    // parseTodo 归一化（与转待办路径同口径）
       dueLabel: '明天 15:00',   // parseTodo 推导的展示标签
+      dueAt: '<DUE_AT>',        // （2026-12-03）绝对到期时间，值由下方单独断言
       priority: 'high',
       tags: ['snippet'],        // 原值保留
       completed: true,          // 编辑不改变 completed
       createdAt: NOW - 100,     // 原值保留
       sourceLine: 0,            // 原值保留
     });
+    // dueAt 值断言：明天 15:00（容忍测试跨天抖动）
+    const dueAtOf = (ts) => {
+      const d = new Date(ts); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + 1);
+      return d.getTime() + 15 * 3600000;
+    };
+    assert.ok(todo.dueAt === dueAtOf(tBefore) || todo.dueAt === dueAtOf(tAfter),
+      'dueAt 应为明天 15:00，实际 ' + todo.dueAt);
   });
 
   test('③ 空 title 保存禁用；点击保存也不回传', async () => {

@@ -68,6 +68,15 @@ interface RenderContext {
   searchQuery?: string;
   /** 已忽略自动提示的条目 id 集合（2026-12-01 D1-B，逐条生效） */
   ignoredTodoIds?: Set<string>;
+  /**
+   * chip 类筛选（类型或标签）生效且搜索词为空（2026-12-07 spec R9）：
+   * 空态分支据此显示「没有符合筛选的条目」+ 清除筛选按钮；搜索词非空时仍走 noMatch。
+   */
+  activeFilter?: boolean;
+  /** 面板元素显隐（2026-12-07 小M 拍板）：main.ts 经 getter 注入实时值；缺省 undefined 视为显示（归一口径 !== false） */
+  showDateGroups?: boolean;
+  /** 面板元素显隐（2026-12-07）：false 时条目卡片不渲染标签片（纯装饰）；筛选浮层标签筛选不受影响 */
+  showTagChips?: boolean;
 }
 
 /** 交互回调（事件委托入口由 main.js 或 container 委托注册） */
@@ -79,6 +88,8 @@ interface RenderHandlers {
   onTogglePin?: (item: ClipboardItem) => Promise<void> | void;
   /** 无匹配空态的「清除搜索」快捷操作（2026-11-02 R3） */
   onClearSearch?: () => void;
+  /** 清除 chip 类筛选（类型 + 标签，不动搜索词）（2026-12-07 spec R9：供筛选空态按钮回调） */
+  onClearFilters?: () => void;
   /** 自动识别询问条「添加」→ 打开确认卡片（2026-12-01） */
   onAutoTodo?: (item: ClipboardItem) => void;
   /** 忽略某条自动提示（2026-12-01，逐条生效） */
@@ -632,6 +643,22 @@ function renderHistory(
         });
         container.appendChild(clearBtn);
       }
+    } else if (ctx.activeFilter) {
+      // 筛选空态（2026-12-07 spec R9 / D-03）：类型或标签筛选生效但无匹配。
+      // 此前误落到 t('empty')「暂无剪贴板历史」，让用户误以为历史被清空。
+      // 优先级：搜索词非空 → 上方 noMatch（不动）；仅 chip 筛选 → 本分支。
+      container.innerHTML = `<div class="empty empty--no-match empty--filter">${ctx.t('noMatchFilter')}</div>`;
+      if (handlers.onClearFilters) {
+        const clearBtn = document.createElement('button');
+        clearBtn.className = 'clear-filters-btn';
+        clearBtn.type = 'button';
+        clearBtn.textContent = ctx.t('clearFilters');
+        clearBtn.addEventListener('click', (e: Event) => {
+          e.stopPropagation();
+          handlers.onClearFilters!();
+        });
+        container.appendChild(clearBtn);
+      }
     } else {
       container.innerHTML = `<div class="empty">${ctx.t('empty')}</div>`;
     }
@@ -676,7 +703,7 @@ function renderHistory(
     metaTextEl.className = 'meta-text';
     metaTextEl.textContent = metaText || '';
     meta.appendChild(metaTextEl);
-    const chipsEl = buildTagChips(item, ctx);
+    const chipsEl = ctx.showTagChips === false ? null : buildTagChips(item, ctx);
     if (chipsEl) meta.appendChild(chipsEl);
     // 重复内容计数（2026-09-17）：同一内容第 N 次进入剪贴板，≥2 次才显示
     const copyCount = item.count || 1;
@@ -986,6 +1013,15 @@ function renderHistory(
     pinDivider.textContent = `📌 已置顶 (${pinnedItems.length})`;
     container.appendChild(pinDivider);
     for (const item of pinnedItems) container.appendChild(buildItemEl(item));
+    // 筛选无匹配提示（2026-12-07 spec R10 / D-12）：置顶区有通过筛选的条目、但普通区
+    // 一条都没有时，history.length > 0 使空态分支不触发，用户得不到「筛选生效但没命中」
+    // 的反馈 → 在置顶分区下方补一行轻量提示。
+    if (normalItems.length === 0 && ctx.activeFilter) {
+      const hint = document.createElement('div');
+      hint.className = 'filter-no-match';
+      hint.textContent = ctx.t('filterNoMatchNormal');
+      container.appendChild(hint);
+    }
   }
 
   const visible = normalItems.slice(0, pageRendered);
@@ -996,7 +1032,9 @@ function renderHistory(
     // 防御：timestamp 缺失/无效的脏数据不参与分组（避免 NaN-NaN-NaN 标签），
     // 条目本身仍正常渲染。
     const d = new Date(item.timestamp);
-    if (!isNaN(d.getTime())) {
+    // 面板元素显隐（2026-12-07）：showDateGroups=false 时分组头不插入，条目平铺
+    //（按时间倒序本身不变；筛选/搜索逻辑不受影响；ctx 缺省 undefined 视为显示）
+    if (!isNaN(d.getTime()) && ctx.showDateGroups !== false) {
       const dayKey = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
       if (dayKey !== lastDayKey) {
         lastDayKey = dayKey;

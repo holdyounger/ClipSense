@@ -24,6 +24,8 @@ interface MainTodoData {
   title: string;
   dueText: string;
   dueLabel: string;
+  /** 绝对到期时间 epoch ms（2026-12-03）：展示层据此随当前日期动态推导，修复「明天」永不过期 */
+  dueAt?: number;
   priority: 'low' | 'medium' | 'high';
   tags: string[];
   completed: boolean;
@@ -33,10 +35,16 @@ interface MainTodoData {
 
 /** todo-utils 暴露的解析 API（脚本全局 window.__clipSenseTodoUtils） */
 interface TodoUtilsApi {
-  parseTodo: (text: string) => MainTodoData;
+  /** referenceNow（2026-12-03）：可注入「现在」，供遗留数据现场重算与测试用；默认 Date.now() */
+  parseTodo: (text: string, referenceNow?: number) => MainTodoData;
   nonEmptyLines: (text: string) => string[];
   isAutoCandidate: (item: { tags?: string[]; todo?: unknown; type?: string; text?: string; semanticScore?: number }) => boolean;
   plainTitle: (text: string) => string;
+  /** 到期展示标签随当前时间动态推导（2026-12-03）；取不到绝对时间时回退 dueLabel 原文 */
+  formatTodoDueLabel: (
+    todo: { dueAt?: number; dueText?: string; dueLabel?: string; createdAt?: number },
+    now?: number,
+  ) => string;
 }
 
 /** 当前确认卡片上下文（2026-12-01） */
@@ -136,6 +144,12 @@ interface Window {
     onLangChanged: (cb: (lang: string) => void) => void;
     onAboutShow: (cb: (version: string) => void) => void;
     onTagSettingsUpdated: (cb: (settings: RendererTagSettings) => void) => void;
+    /** 筛选直达项配置（2026-12-07 调研落地）：托盘可配，启动拉取 + 变更广播 */
+    getQuickAccessConfig: () => Promise<{ image: boolean; link: boolean; file: boolean; pinned: boolean }>;
+    onQuickAccessChanged: (cb: (cfg: { image: boolean; link: boolean; file: boolean; pinned: boolean }) => void) => void;
+    /** 主面板 UI 元素显隐配置（2026-12-07 小M 拍板）：托盘可配，启动拉取 + 变更广播 */
+    getPanelUiConfig: () => Promise<{ showStatsBadge: boolean; showDateGroups: boolean; showTagChips: boolean }>;
+    onPanelUiChanged: (cb: (cfg: { showStatsBadge: boolean; showDateGroups: boolean; showTagChips: boolean }) => void) => void;
     getTagRules: () => Promise<unknown>;
     setTagRules: (rules: unknown) => Promise<{ ok?: boolean; error?: string }>;
     validateTagRule: (pattern: string) => Promise<{ ok?: boolean; error?: string }>;
@@ -188,6 +202,49 @@ const TAG_ORDER = [
   'color', 'address', 'link', 'email', 'snippet', 'path',
 ];
 let activeTagFilter: string | null = null; // null | tagId；窗口隐藏不销毁页面，visibilitychange 时显式重置
+
+// ========== 类型快捷筛选（2026-12-07，spec-类型快捷筛选） ==========
+/** 条目内容类型（与 storage.ts StorageItem.type 同口径；'all' = 不过滤） */
+type HistoryTypeFilter = 'all' | 'text' | 'image' | 'file' | 'rich-text';
+/** 类型分区 chip 的固定顺序与 i18n key（恒显示，不依赖历史里是否存在该类型） */
+const TYPE_FILTER_ORDER: ReadonlyArray<{ type: HistoryTypeFilter; i18nKey: string }> = [
+  { type: 'all', i18nKey: 'typeAll' },
+  { type: 'text', i18nKey: 'typeText' },
+  { type: 'image', i18nKey: 'typeImage' },
+  { type: 'file', i18nKey: 'typeFile' },
+  { type: 'rich-text', i18nKey: 'typeRich' },
+];
+/**
+ * 当前类型筛选态。'all' 表示不过滤（而非 null）：类型分区恒有「全部」chip，
+ * 用哨兵值可避免「未初始化 / 已取消」两态歧义。
+ * 生命周期与标签筛选同口径：窗口重显时重置、Esc 不清除（历史拍板 #1）。
+ */
+let activeTypeFilter: HistoryTypeFilter = 'all';
+
+// ========== 筛选维度扩展（2026-12-07）：时间段 + 置顶（与类型筛选同 UI 同语义，交集叠加） ==========
+/** 时间段筛选值（'all' = 不过滤；today 以本地零点为界，week = 今天 + 前 6 天共 7 个自然日） */
+type HistoryTimeFilter = 'all' | 'today' | 'week';
+/** 时间段 chip 的固定顺序与 i18n key（恒显示，不依赖历史里是否存在该时段的条目） */
+const TIME_FILTER_ORDER: ReadonlyArray<{ range: HistoryTimeFilter; i18nKey: string }> = [
+  { range: 'all', i18nKey: 'timeAll' },
+  { range: 'today', i18nKey: 'timeToday' },
+  { range: 'week', i18nKey: 'timeWeek' },
+];
+/** 置顶筛选值（'all' = 不过滤；'pinned-only' = 只看置顶，对应 storage.ts 的 pinned 字段） */
+type HistoryPinnedFilter = 'all' | 'pinned-only';
+/** 置顶 chip 的固定顺序与 i18n key（恒显示） */
+const PIN_FILTER_ORDER: ReadonlyArray<{ mode: HistoryPinnedFilter; i18nKey: string }> = [
+  { mode: 'all', i18nKey: 'pinAll' },
+  { mode: 'pinned-only', i18nKey: 'pinOnly' },
+];
+/** 近 7 天窗口跨度（自然日数）：第 7 天 23:59:59 在内，第 8 天 00:00:00 起在外 */
+const TIME_FILTER_WEEK_DAYS = 7;
+/**
+ * 当前时间段/置顶筛选态。'all' 哨兵语义与 activeTypeFilter 完全同口径（恒有「全部」chip）。
+ * 生命周期同类型筛选：窗口重显时重置、Esc 不清除（历史拍板 #1 同源）。
+ */
+let activeTimeFilter: HistoryTimeFilter = 'all';
+let activePinnedFilter: HistoryPinnedFilter = 'all';
 let tagSettings: RendererTagSettings | null = null;     // 最近一次 { enabled, tags }；null = 尚未拉取（全部视为可用，降级开放）
 
 // 自定义标签规则缓存（二期 P2，2026-10-11）：启动拉取 + tag-rules-updated 订阅维护
@@ -347,6 +404,8 @@ function renderTodoList(): void {
   const done = todos.filter(i => i.todo!.completed);
   todoTabCountEl.textContent = String(pending.length);
   todoTabCountEl.classList.toggle('zero', pending.length === 0);
+  // 到期标签动态推导依赖 todo-utils（2026-12-03）；不可用时回退 dueLabel 现状
+  const todoUtils = getTodoUtils();
 
   // 编辑态输入保留（2026-12-02）：重绘前读当前编辑表单实时输入作预填，推送重绘不丢输入；条目已删除则退出编辑态
   const editDraft = readTodoEditDraft(todos);
@@ -375,7 +434,13 @@ function renderTodoList(): void {
     const meta = document.createElement('div');
     meta.className = 'todo-row-meta';
     const bits: string[] = [];
-    if (item.todo!.dueLabel) bits.push('⏰ ' + item.todo!.dueLabel);
+    // 到期标签随当前日期动态推导（2026-12-03 修复「日期不随时间更新」）：
+    // 有 dueAt 直接用；无 dueAt 遗留条目用 createdAt 现场重算（不写盘）；都取不到回退 dueLabel 原文；
+    // 早于今日零点追加「· 已过期」（纯文本，不引入新颜色）
+    const dueLabelText = todoUtils && typeof todoUtils.formatTodoDueLabel === 'function'
+      ? todoUtils.formatTodoDueLabel(item.todo!)
+      : (item.todo!.dueLabel || '');
+    if (dueLabelText) bits.push('⏰ ' + dueLabelText);
     if (item.todo!.priority !== 'medium') bits.push('! ' + item.todo!.priority);
     meta.textContent = bits.join(' · ');
     body.appendChild(title);
@@ -525,15 +590,20 @@ async function saveTodoEdit(
   // dueLabel 沿用转待办 parseTodo 的推导口径（渲染层复用同一函数，保证展示一致）
   let outDueText = dueText;
   let outDueLabel = '';
+  let outDueAt: number | undefined; // （2026-12-03）绝对到期时间随 parseTodo 产出
   const utils = getTodoUtils();
   if (utils) {
     const parsed = utils.parseTodo(dueText);
     outDueText = parsed.dueText || dueText;
     outDueLabel = parsed.dueLabel;
+    if (typeof parsed.dueAt === 'number') outDueAt = parsed.dueAt;
   } else {
     outDueLabel = dueText; // utils 不可用时兕底：原样作展示标签
   }
   const todo: MainTodoData = { ...item.todo!, title, priority, dueText: outDueText, dueLabel: outDueLabel };
+  // （2026-12-03）dueAt 按新 dueText 重算写入；清空/不可解析时移除旧值，避免展示层用陈旧时间
+  if (typeof outDueAt === 'number') todo.dueAt = outDueAt;
+  else delete todo.dueAt;
   const r = await window.clipboardAPI.setItemTodo(item.id, todo);
   if (!r || r.ok === false) {
     showToast(r && r.error ? r.error : '保存失败');
@@ -698,6 +768,37 @@ function applyStaticText(): void {
   backTopBtn.title = t('backTop');
   backTopBtn.setAttribute('aria-label', t('backTop'));
 
+  // 类型快捷筛选文案（2026-12-07 spec R12）：筛选入口/浮层/分区标题/直达按钮经 i18n 接管
+  // 注意：applyStaticText 在脚本顶部即被调用，下方 filterTriggerEl 等 const 尚在 TDZ，
+  // 故此处一律经 getElementById 取用（同上方 searchBtnEl 的处理）。
+  const filterTriggerNode = document.getElementById('filterTrigger');
+  if (filterTriggerNode) filterTriggerNode.title = t('filterTitle');
+  const filterPopoverNode = document.getElementById('filterPopover');
+  if (filterPopoverNode) filterPopoverNode.setAttribute('aria-label', t('filterHead'));
+  const filterHeadEl = document.getElementById('filterPopoverHead');
+  if (filterHeadEl) filterHeadEl.textContent = t('filterHead');
+  const typeHeadEl = document.getElementById('typeFilterHead');
+  if (typeHeadEl) typeHeadEl.textContent = t('filterTypeHead');
+  // 时间段/置顶分区标题（2026-12-07 维度扩展，spec R12 同口径）
+  const timeHeadEl = document.getElementById('timeFilterHead');
+  if (timeHeadEl) timeHeadEl.textContent = t('filterTimeHead');
+  const pinHeadEl = document.getElementById('pinFilterHead');
+  if (pinHeadEl) pinHeadEl.textContent = t('filterPinHead');
+  const tagHeadEl = document.getElementById('tagFilterHead');
+  if (tagHeadEl) tagHeadEl.textContent = t('filterTagHead');
+  // 直达按钮组 title（2026-12-07 交互层级修正）：随语言切换经 i18n 接管
+  //（TDZ：applyStaticText 在脚本顶部即被调用，const 引用不可用，走 getElementById 同上方各节点口径）
+  const quickTitlePairs: ReadonlyArray<readonly [string, string]> = [
+    ['typeQuickImage', 'quickImage'],
+    ['typeQuickLink', 'quickLink'], // 链接直达（2026-12-07 调研落地）
+    ['typeQuickFile', 'quickFile'],
+    ['typeQuickPinned', 'quickPinned'],
+  ];
+  for (const [id, key] of quickTitlePairs) {
+    const el = document.getElementById(id);
+    if (el) el.title = t(key);
+  }
+
   // 空状态（如果当前是空列表）
   if (listEl.querySelector('.empty')) {
     refresh();
@@ -758,6 +859,16 @@ const renderCtx = {
   // T4 空态区分（2026-11-02）：getter 动态回读 searchQuery——renderHistory 空态分支
   // 需要区分「真空历史」与「无匹配」两种空态（spec S6）
   get searchQuery() { return searchQuery; },
+  /**
+   * 筛选态空态区分（2026-12-07，spec R9）：类型或标签筛选生效且搜索词为空时，
+   * renderHistory 空态分支显示「没有符合筛选的条目」+ 清除筛选按钮（而非「暂无剪贴板历史」）。
+   * 搜索词非空时仍走既有 noMatch 分支（perf-opt.dom T4 锁定，不改动）。
+   */
+  get activeFilter() { return (activeTypeFilter !== 'all' || activeTimeFilter !== 'all' || activePinnedFilter !== 'all' || activeTagFilter !== null) && searchQuery.trim() === ''; },
+  // 面板元素显隐（2026-12-07 小M 拍板）：getter 动态回读 panelUiCfg，renderHistory 分组头分支与
+  // buildTagChips 调用点据此生效（renderHistory 原生 ctx 注入口，同 searchQuery/activeFilter 先例）
+  get showDateGroups() { return panelUiCfg.showDateGroups; },
+  get showTagChips() { return panelUiCfg.showTagChips; },
   ignoredTodoIds,
 };
 
@@ -782,6 +893,8 @@ const renderHandlers: RenderHandlers = {
     await refresh();
   },
   onClearSearch: () => clearSearchQuery(),
+  // 筛选空态「清除筛选」（2026-12-07 spec R9）：清类型 + 标签，不动搜索词
+  onClearFilters: () => clearChipFilters(),
   // 剪贴板转 Todo（2026-12-01）：自动提示由 renderer.ts 委托派发至此
   onAutoTodo: (item) => openTodoConfirm(item),
   onIgnoreTodo: (item) => {
@@ -862,7 +975,62 @@ function itemDayKey(ts: number): string {
 }
 
 /**
- * 按搜索词过滤历史：
+ * 类型筛选谓词（2026-12-07）：item.type 缺失时按 'text' 处理，
+ * 与 renderer.ts 的 `item.type || 'text'` 同口径。
+ * @param {MainHistoryItem} item 待判定条目
+ * @returns {boolean} 是否通过当前类型筛选
+ */
+function matchesTypeFilter(item: MainHistoryItem): boolean {
+  if (activeTypeFilter === 'all') return true;
+  return (item.type || 'text') === activeTypeFilter;
+}
+
+/** 本地零点（本地时区当天 00:00:00.000 的毫秒时间戳；2026-12-07 时间段筛选边界基线） */
+function localMidnight(ts: number): number {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/**
+ * 时间段筛选谓词（2026-12-07）：today = 本地零点起；week = 今天零点 - (7-1) 天，
+ * 即第 7 天 23:59:59 在内、第 8 天 00:00:00 起在外。timestamp 缺失/非法按 0 处理
+ * （任何窗口外，仅 'all' 下显示——防御旧数据，不臆造时间）。
+ * @param {MainHistoryItem} item 待判定条目
+ * @returns {boolean} 是否通过当前时间段筛选
+ */
+function matchesTimeFilter(item: MainHistoryItem): boolean {
+  if (activeTimeFilter === 'all') return true;
+  const ts = typeof item.timestamp === 'number' && Number.isFinite(item.timestamp) ? item.timestamp : 0;
+  if (ts <= 0) return false;
+  if (activeTimeFilter === 'today') return ts >= localMidnight(Date.now());
+  return ts >= localMidnight(Date.now()) - (TIME_FILTER_WEEK_DAYS - 1) * 86400000;
+}
+
+/**
+ * 置顶筛选谓词（2026-12-07）：'pinned-only' 时只放行 pinned 条目（storage.ts pinned 字段）。
+ * @param {MainHistoryItem} item 待判定条目
+ * @returns {boolean} 是否通过当前置顶筛选
+ */
+function matchesPinnedFilter(item: MainHistoryItem): boolean {
+  if (activePinnedFilter === 'all') return true;
+  return item.pinned === true;
+}
+
+/**
+ * 标签筛选谓词：activeTagFilter 为空恒通过；非空要求条目 tags 包含该 id。
+ * @param {MainHistoryItem} item 待判定条目
+ * @returns {boolean} 是否通过当前标签筛选
+ */
+function matchesTagFilter(item: MainHistoryItem): boolean {
+  if (!activeTagFilter) return true;
+  // 闭包不保留 let 窄化；filter 同步执行，运行时与 .js 完全一致（含 includes(null) 返 false 的理论分支）
+  return Array.isArray(item.tags) && item.tags.includes(activeTagFilter);
+}
+
+/**
+ * 按搜索词过滤历史（2026-12-07 自 filterHistory 抽出：置顶区与普通区共用同一套
+ * 搜索语义，保证两者口径一致；搜索逻辑逐字保留，仅作用对象参数化）：
  * 1) `date:` 前缀 → 第一个词必须是日期（今天/昨天/YY-MM-DD/YYYY-MM-DD/YYYY），
  *    不是日期 → 无匹配；是日期 → 剩余词继续内容过滤（可组合：date:昨天 评审、
  *    date:今天 10:30 —— 内容不含时附带匹配入库时间串，实现按时间定位）
@@ -871,22 +1039,18 @@ function itemDayKey(ts: number): string {
  * 3) 输入整体是日期串（YYYY-MM-DD / MM-DD）→ 自动按日期过滤
  * 4) 其余按内容文本匹配，OR 标签显示名子串（搜「验证码」能出 otp 标签条目），
  *    再 OR 入库时间串
+ * 入口处先套用标签筛选（activeTagFilter），再叠加搜索词条件。
+ * @param {MainHistoryItem[]} input 待筛选条目（调用方已按置顶/普通分区）
+ * @returns {MainHistoryItem[]} 通过筛选的条目（保持输入顺序）
  */
-function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
-  // FR7 置顶豁免（2026-11-11）：置顶条目恒显示（钉住即所见），筛选只作用于普通区
-  const pinned = history.filter((i) => i.pinned);
-  let list = history.filter((i) => !i.pinned);
-  // 标签筛选（前置交集）：标签 ∩ 搜索子串 ∩ date:（2026-09-09 自动打标签）
-  if (activeTagFilter) {
-    // 闭包不保留 let 窄化；filter 同步执行，运行时与 .js 完全一致（含 includes(null) 返 false 的理论分支）
-    list = list.filter(item => Array.isArray(item.tags) && item.tags.includes(activeTagFilter!));
-  }
+function applyTagAndSearchFilter(input: MainHistoryItem[]): MainHistoryItem[] {
+  let list = input.filter(item => matchesTagFilter(item));
   const q = searchQuery.toLowerCase().trim();
-  if (!q) return pinned.concat(list);
+  if (!q) return list;
 
   // #tag 前缀解析（2026-09-11）：与 date: 交集组合（如 `#验证码 date:昨天`）
   const { tagIds, textQ: tagRest, invalid } = parseTagQuery(q);
-  if (invalid) return pinned; // 未知 #tag = 普通区无匹配，置顶区恒显示（FR7）
+  if (invalid) return []; // 未知 #tag = 无匹配（2026-12-07：置顶不再豁免，返回空由调用方统一处理）
 
   let dateCond: DateQuery | null = null;
   let textQ = tagRest;
@@ -896,7 +1060,7 @@ function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
     const firstToken = rest.split(/\s+/)[0] || '';
     const dateParsed = parseDateQuery(firstToken);
     // date: 模式必须日期开头，非日期 = 无匹配（2026-09-03 用户定）
-    if (!dateParsed) return pinned;
+    if (!dateParsed) return [];
     dateCond = dateParsed;
     // 剩余词作为内容过滤（可为空 = 只按日期）
     textQ = rest.slice(firstToken.length).trim();
@@ -906,7 +1070,7 @@ function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
   }
 
   // 条件交集：date:（若在）∩ #tag（若在）∩ 内容/时间/标签名子串（若在）
-  return pinned.concat(list.filter(item => {
+  return list.filter(item => {
     if (dateCond) {
       if (dateCond.key) {
         if (itemDayKey(item.timestamp) !== dateCond.key) return false;
@@ -936,13 +1100,35 @@ function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
     const fullTime = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ` +
       `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
     return fullTime.includes(textQ);
-  }));
-  // TODO（标签自动补全，可选加分项，2026-09-11 暂不实现）：输入框 value 以 # 结尾或
-  // 正在输入 # 后片段时，浮层列出 12 类标签中文名（TAG_ORDER × t(tagI18nKey(id))），
-  // Tab/点击填充为 `#<显示名> `。实现位置：searchInput keydown（Tab 拦截）+ 绝对定位
-  // 浮层元素（须挂 header 内 no-drag 区，点击 mousedown preventDefault 防输入框 blur
-  // 误收起）。约束：零依赖、innerHTML 全量重建、不改伪 blur/Escape/焦点链路。
+  });
 }
+
+/**
+ * 历史列表筛选总入口（2026-12-07 重构）：
+ * 置顶区与普通区走**同一套筛选谓词**（类型 ∧ 标签 ∧ 搜索词），
+ * 通过筛选的置顶条目仍留在置顶区（返回值前段），不降级到普通区。
+ *
+ * 口径变更说明（小M 2026-12-07 拍板「置顶的条目如果符合筛选就参与」）：
+ * 此前置顶条目无条件豁免筛选（2026-11-11 FR7）；现改为符合筛选才显示。
+ * 返回顺序保持 [置顶通过者…, 普通通过者…]，renderer.ts 的置顶分区渲染据此不变。
+ *
+ * @param {MainHistoryItem[]} history 完整历史（未过滤）
+ * @returns {MainHistoryItem[]} 通过筛选的条目，置顶在前
+ */
+function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
+  // 五维度交集（2026-12-07 扩展）：类型 ∧ 时间段 ∧ 置顶 ∧ 标签 ∧ 搜索词
+  const passing = history.filter(item =>
+    matchesTypeFilter(item) && matchesTimeFilter(item) && matchesPinnedFilter(item));
+  const pinned = applyTagAndSearchFilter(passing.filter((i) => i.pinned));
+  const normal = applyTagAndSearchFilter(passing.filter((i) => !i.pinned));
+  return pinned.concat(normal);
+}
+
+// TODO（标签自动补全，可选加分项，2026-09-11 暂不实现）：输入框 value 以 # 结尾或
+// 正在输入 # 后片段时，浮层列出 12 类标签中文名（TAG_ORDER × t(tagI18nKey(id))），
+// Tab/点击填充为 `#<显示名> `。实现位置：searchInput keydown（Tab 拦截）+ 绝对定位
+// 浮层元素（须挂 header 内 no-drag 区，点击 mousedown preventDefault 防输入框 blur
+// 误收起）。约束：零依赖、innerHTML 全量重建、不改伪 blur/Escape/焦点链路。
 
 /**
  * 更新 header 辅助行统计（2026-09-30：底部 .stats 统计行已移除，
@@ -959,7 +1145,13 @@ function updateStats(): void {
   const metaEl = document.getElementById('headerMetaText');
   if (metaEl) {
     const latest = fullHistory[0];
-    if (latest && typeof formatRelativeTime === 'function') {
+    // 筛选态计数（2026-12-07 spec R11 / D-04）：类型或标签筛选生效时显示「已筛出 x / N」。
+    // 词条复用既有 statFiltered（此前定义了但零调用）；不新引入计数字段名
+    //（tests/header-hover.wiring.dom.test.js I3 守卫：本文件不得出现历史遗留的计数变量名）。无筛选时保持 headerMeta 原格式逐字不变。
+    if (hasActiveChipFilter()) {
+      const shown = filterHistory(fullHistory).length;
+      metaEl.textContent = t('statFiltered', shown, total);
+    } else if (latest && typeof formatRelativeTime === 'function') {
       const rel = formatRelativeTime(latest.timestamp, Date.now(), getLang());
       metaEl.textContent = rel ? t('headerMeta', total, rel) : `${total}`;
     } else {
@@ -980,9 +1172,16 @@ let _activeStatsTab = 'level'; // 当前激活 tab（悬停切换护栏：流光
 function applyStatsSummary(s: { level: number; title: string; nextNeed: number; progress: number;
   todayCopy: number; todayPaste: number; streakCurrent: number; streakBest: number; totalCopy?: number; exp?: number;
   last7?: Array<{ key: string; copy: number; paste: number }> }): void {
-  // footer 徽章常驻显示
+  // footer 徽章常驻显示（2026-12-07 面板元素配置：showStatsBadge=false 时徽章不显示，
+  // 仅徽章自身显隐状态机（stats-show 类）回退，stats 推送/轮询与 headerMeta 计数不受影响）
   const badge = document.getElementById('statsBadge');
-  if (badge) badge.classList.add('stats-show');
+  if (badge) {
+    if (panelUiCfg.showStatsBadge === false) {
+      badge.classList.remove('stats-show');
+    } else {
+      badge.classList.add('stats-show');
+    }
+  }
 
   // 数据绑定（新 DOM 元素 ID）
   // 今日瓦片数值 id（变更时触发瓦片打卡跳动；首推 dataset.previousText=null 不跳）
@@ -1245,6 +1444,12 @@ function computeEnabledTagIds(): Set<string> | null {
  * chip 集 = fullHistory 实际存在标签 ∩ enabled 设置；「全部」恒在；无 chip 时整体 hidden。
  */
 function renderTagFilter(): void {
+  // 类型分区与标签分区是独立维度（2026-12-07 spec R1）：先渲染类型分区，
+  // 保证下方「无可用标签 → 提前 return」的路径不会跳过它（否则浮层重新变空，D-05 回归）。
+  // 2026-12-07 维度扩展：时间段/置顶分区同为恒显示的独立分区，一并前置渲染。
+  renderTypeFilter();
+  renderTimeFilter();
+  renderPinnedFilter();
   if (!tagFilterEl) return;
   const present = new Set<string>();
   for (const item of fullHistory) {
@@ -1264,10 +1469,12 @@ function renderTagFilter(): void {
     tagFilterEl.hidden = true;
     tagFilterEl.classList.add('collapsed');
     tagFilterEl.innerHTML = '';
+    syncTagSectionHeadHidden(true); // 标签分区标题随之隐藏（类型分区仍在，浮层不为空）
     return;
   }
   tagFilterEl.hidden = false;
   tagFilterEl.classList.remove('collapsed');
+  syncTagSectionHeadHidden(false);
   tagFilterEl.innerHTML = ''; // 全量重建
   const mkChip = (id: string | null, label: string): HTMLButtonElement => {
     const chip = document.createElement('button');
@@ -1281,12 +1488,137 @@ function renderTagFilter(): void {
   for (const id of ids) {
     tagFilterEl.appendChild(mkChip(id, getTagDisplayName(id) || t(tagI18nKey(id))));
   }
-  // 头部紧凑 B 方案：筛选徽标同步当前筛选态
+  // 头部紧凑 B 方案：筛选徽标同步当前筛选态（2026-12-07 抽为 syncFilterBadge：类型 + 标签 + 直达按钮统一同步）
+  syncFilterBadge();
+}
+
+/**
+ * 同步浮层内「标签」分区标题的显隐：标签分区无 chip 时标题一并隐藏，
+ * 避免浮层里出现一个下面空着的标题（2026-12-07 类型分区加入后的联动）。
+ * @param {boolean} hidden 是否隐藏标签分区标题
+ */
+function syncTagSectionHeadHidden(hidden: boolean): void {
+  const head = document.getElementById('tagFilterHead');
+  if (head) head.hidden = hidden;
+}
+
+/**
+ * 是否有 chip 类筛选生效（类型 ≠ 全部 或 标签非空）。搜索词不计入。
+ * @returns {boolean} 类型或标签筛选是否生效
+ */
+function hasActiveChipFilter(): boolean {
+  return activeTypeFilter !== 'all' || activeTimeFilter !== 'all'
+    || activePinnedFilter !== 'all' || activeTagFilter !== null;
+}
+
+/**
+ * 类型筛选显示名（经 i18n）。
+ * @param {HistoryTypeFilter} type 类型筛选值
+ * @returns {string} 本地化显示名
+ */
+function typeFilterLabel(type: HistoryTypeFilter): string {
+  const entry = TYPE_FILTER_ORDER.find(e => e.type === type);
+  return t(entry ? entry.i18nKey : 'typeAll');
+}
+
+/** 时间段筛选显示名（经 i18n，2026-12-07）。 */
+function timeFilterLabel(range: HistoryTimeFilter): string {
+  const entry = TIME_FILTER_ORDER.find(e => e.range === range);
+  return t(entry ? entry.i18nKey : 'timeAll');
+}
+
+/** 置顶筛选显示名（经 i18n，2026-12-07）。 */
+function pinnedFilterLabel(mode: HistoryPinnedFilter): string {
+  const entry = PIN_FILTER_ORDER.find(e => e.mode === mode);
+  return t(entry ? entry.i18nKey : 'pinAll');
+}
+
+/**
+ * 统一同步筛选态的外部表现（2026-12-07 spec R3 / R5 / R12；2026-12-07 交互层级修正）：
+ * - 筛选徽标：有筛选 → 分段「类型 · 时间 · 置顶 · 标签」；无筛选 → 「筛选」（入口语义，
+ *   不再用「全部」——「全部」无法代表时间/置顶维度，语义含糊）
+ * - 直达按钮组（图片/文件/置顶）：各自 aria-pressed + active 类，与浮层对应 chip 同态双视图
+ * - 徽标与直达按钮任一处都不会单独持有状态，状态源始终是 activeType/Time/Pinned/TagFilter
+ */
+function syncFilterBadge(): void {
+  // 徽标分段（2026-12-07 扩展）：类型 · 时间 · 置顶 · 标签，各段非空才拼入
+  const typePart = activeTypeFilter !== 'all' ? typeFilterLabel(activeTypeFilter) : '';
+  const timePart = activeTimeFilter !== 'all' ? timeFilterLabel(activeTimeFilter) : '';
+  const pinPart = activePinnedFilter !== 'all' ? pinnedFilterLabel(activePinnedFilter) : '';
+  const tagPart = activeTagFilter
+    ? (getTagDisplayName(activeTagFilter) || t(tagI18nKey(activeTagFilter)))
+    : '';
   if (filterBadgeEl) {
-    filterBadgeEl.textContent = activeTagFilter
-      ? (getTagDisplayName(activeTagFilter) || t(tagI18nKey(activeTagFilter)))
-      : t('filterAll');
-    if (filterTriggerEl) filterTriggerEl.classList.toggle('has-filter', activeTagFilter !== null);
+    filterBadgeEl.textContent = [typePart, timePart, pinPart, tagPart].filter(Boolean).join(' · ') || t('filterEntry');
+    if (filterTriggerEl) filterTriggerEl.classList.toggle('has-filter', hasActiveChipFilter());
+  }
+  // 直达按钮组同步（2026-12-07 交互层级修正）：四个按钮各自与浮层 chip 同态
+  // 2026-12-07 调研落地：链接直达的「on」态 = activeTagFilter === 'link'（与浮层「链接」chip 同态）
+  const quickSyncs: ReadonlyArray<{ el: HTMLButtonElement | null; on: boolean; titleKey: string }> = [
+    { el: typeQuickBtnEl, on: activeTypeFilter === 'image', titleKey: 'quickImage' },
+    { el: typeQuickLinkBtnEl, on: activeTagFilter === 'link', titleKey: 'quickLink' },
+    { el: typeQuickFileBtnEl, on: activeTypeFilter === 'file', titleKey: 'quickFile' },
+    { el: typeQuickPinnedBtnEl, on: activePinnedFilter === 'pinned-only', titleKey: 'quickPinned' },
+  ];
+  for (const q of quickSyncs) {
+    if (!q.el) continue;
+    q.el.classList.toggle('active', q.on);
+    q.el.setAttribute('aria-pressed', String(q.on));
+    q.el.title = t(q.titleKey);
+  }
+}
+
+/**
+ * 渲染类型分区（2026-12-07 spec R1）：全量重建 + 容器委托。
+ * chip 恒显示（不依赖历史里是否存在该类型）；容器 #typeFilter 是 #tagFilter 的兄弟，
+ * 故既有 tagFilter.children 结构不受影响。
+ */
+function renderTypeFilter(): void {
+  if (!typeFilterEl) return;
+  typeFilterEl.innerHTML = ''; // 全量重建
+  for (const entry of TYPE_FILTER_ORDER) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'tag-filter-chip' + (activeTypeFilter === entry.type ? ' active' : '');
+    chip.dataset.type = entry.type;
+    chip.textContent = t(entry.i18nKey);
+    chip.setAttribute('aria-pressed', String(activeTypeFilter === entry.type));
+    typeFilterEl.appendChild(chip);
+  }
+}
+
+/**
+ * 渲染时间段分区（2026-12-07 维度扩展）：与类型分区同构——全量重建 + 容器委托 +
+ * chip 恒显示；容器 #timeFilter 是 #typeFilter 的兄弟，同一套 .tag-filter-chip 视觉。
+ */
+function renderTimeFilter(): void {
+  if (!timeFilterEl) return;
+  timeFilterEl.innerHTML = ''; // 全量重建
+  for (const entry of TIME_FILTER_ORDER) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'tag-filter-chip' + (activeTimeFilter === entry.range ? ' active' : '');
+    chip.dataset.range = entry.range;
+    chip.textContent = t(entry.i18nKey);
+    chip.setAttribute('aria-pressed', String(activeTimeFilter === entry.range));
+    timeFilterEl.appendChild(chip);
+  }
+}
+
+/**
+ * 渲染置顶分区（2026-12-07 维度扩展）：同 renderTimeFilter 同构，data-mode 区分。
+ */
+function renderPinnedFilter(): void {
+  if (!pinFilterEl) return;
+  pinFilterEl.innerHTML = ''; // 全量重建
+  for (const entry of PIN_FILTER_ORDER) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'tag-filter-chip' + (activePinnedFilter === entry.mode ? ' active' : '');
+    chip.dataset.mode = entry.mode;
+    chip.textContent = t(entry.i18nKey);
+    chip.setAttribute('aria-pressed', String(activePinnedFilter === entry.mode));
+    pinFilterEl.appendChild(chip);
   }
 }
 
@@ -1312,6 +1644,7 @@ function applyTagSettings(settings: RendererTagSettings | null): void {
     activeTagFilter = null;
   }
   renderTagFilter();
+  rebuildQuickAccessButtons(); // 2026-12-07 调研落地：link 标签停用/恢复后直达按钮组随之重建
   renderActiveList(filterHistory(fullHistory));
   updateStats();
 }
@@ -1358,6 +1691,7 @@ function renderConfirmDue(): void {
     confirmDueRow.hidden = true;
     confirmCtx.todo.dueText = '';
     confirmCtx.todo.dueLabel = '';
+    delete confirmCtx.todo.dueAt; // （2026-12-03）清除到期时同步移除绝对时间，避免提交陈旧 dueAt
     return;
   }
   confirmDueRow.hidden = false;
@@ -1521,6 +1855,22 @@ const searchCollapseEl = document.getElementById('searchCollapse');
 const filterTriggerEl = document.getElementById('filterTrigger');
 const filterBadgeEl = document.getElementById('filterBadge');
 const filterPopoverEl = document.getElementById('filterPopover');
+// 类型快捷筛选（2026-12-07）：类型分区容器 + 命令带图片直达按钮
+const typeFilterEl = document.getElementById('typeFilter');
+// 时间段/置顶分区容器（2026-12-07 维度扩展）：与 #typeFilter 同为 #tagFilter 的兄弟（filter-popover 内）
+const timeFilterEl = document.getElementById('timeFilter');
+const pinFilterEl = document.getElementById('pinFilter');
+// 直达按钮组（2026-12-07 交互层级修正）：图片/链接/文件/置顶四个语义直达按钮，
+// 各自与浮层对应 chip 同态双视图；文本是默认态不设直达，时间是范围筛选留在浮层
+// 2026-12-07 调研落地：链接递补直达（复用 link 标签规则筛选），文件/置顶默认不展示（托盘可配）
+const typeQuickBtnEl = document.getElementById('typeQuickImage') as HTMLButtonElement | null;
+const typeQuickLinkBtnEl = document.getElementById('typeQuickLink') as HTMLButtonElement | null;
+const typeQuickFileBtnEl = document.getElementById('typeQuickFile') as HTMLButtonElement | null;
+const typeQuickPinnedBtnEl = document.getElementById('typeQuickPinned') as HTMLButtonElement | null;
+// 筛选直达项配置（2026-12-07 调研落地）：托盘「界面·筛选直达项」可配；
+// 初值即默认值（图片/链接开、文件/置顶关），启动拉取后按配置修正（2026-12-07）
+const QUICK_ACCESS_DEFAULT = { image: true, link: true, file: false, pinned: false } as const;
+let quickAccessCfg: { image: boolean; link: boolean; file: boolean; pinned: boolean } = { ...QUICK_ACCESS_DEFAULT };
 let searchExpanded = false; // 命令带搜索展开态（折叠态隐藏输入框，仅显 ⌕）
 // 兼容别名：search-ux.dom.test.js 的 harness 通过 eval 读取 searchOpen 观测展开态。
 // 2026-12-01 B 方案后展开态由 searchExpanded 承载，此处保持同步以维持既有回归测试可读。
@@ -1708,6 +2058,145 @@ if (filterTriggerEl) {
     setFilterPopover(!filterPopoverOpen);
   });
 }
+
+// 类型快捷筛选（2026-12-07 spec R2；2026-12-07 交互层级修正扩为三按钮组）：
+// 命令带直达按钮——点一次筛中、再点取消回「全部」（与浮层 chip 行为一致）。
+// pointerdown preventDefault 同筛选触发器（避免焦点转移触发搜索框 blur 收起链路）。
+function bindTypeQuickBtn(btn: HTMLButtonElement | null, toggle: () => void): void {
+  if (!btn) return;
+  btn.addEventListener('pointerdown', (e) => e.preventDefault());
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggle();
+  });
+}
+bindTypeQuickBtn(typeQuickBtnEl, () => setTypeFilter(activeTypeFilter === 'image' ? 'all' : 'image'));
+// 链接直达（2026-12-07 调研落地）：复用 link 标签规则筛选（与浮层「链接」chip 同态双视图），
+// 再点取消回「全部」；与图片/文件直达同态：点一次筛中、再点取消
+bindTypeQuickBtn(typeQuickLinkBtnEl, () => {
+  activeTagFilter = (activeTagFilter === 'link') ? null : 'link';
+  renderTagFilter();
+  syncFilterBadge();
+  renderActiveList(filterHistory(fullHistory));
+  if (headerHoverUi) headerHoverUi.markListRebuilt(); // 列表重建后的帧内不做 FLIP（只瞬切）
+  dockEffect.handleRendered();
+  updateStats();
+});
+bindTypeQuickBtn(typeQuickFileBtnEl, () => setTypeFilter(activeTypeFilter === 'file' ? 'all' : 'file'));
+bindTypeQuickBtn(typeQuickPinnedBtnEl, () => setPinnedFilter(activePinnedFilter === 'pinned-only' ? 'all' : 'pinned-only'));
+
+/**
+ * 按配置重建直达按钮组（2026-12-07 调研落地）：配置关的按钮不渲染（display:none）。
+ * 链接按钮额外受标签可用性门控：link 标签被停用或总开关关闭时不渲染（与浮层 chip 口径一致）。
+ * 正在激活的筛选若对应按钮被撤下，同步清空该筛选并刷新列表（配置广播路径）。
+ */
+function rebuildQuickAccessButtons(): void {
+  const enabled = computeEnabledTagIds(); // null = 标签设置未拉取，降级视为可用
+  const linkAvailable = enabled === null ? true : enabled.has('link');
+  const buttons: ReadonlyArray<{ el: HTMLButtonElement | null; show: boolean }> = [
+    { el: typeQuickBtnEl, show: quickAccessCfg.image === true },
+    { el: typeQuickLinkBtnEl, show: quickAccessCfg.link === true && linkAvailable },
+    { el: typeQuickFileBtnEl, show: quickAccessCfg.file === true },
+    { el: typeQuickPinnedBtnEl, show: quickAccessCfg.pinned === true },
+  ];
+  for (const b of buttons) {
+    if (!b.el) continue;
+    b.el.style.display = b.show ? '' : 'none';
+  }
+  // 被撤按钮的激活筛选清理（2026-12-07）：配置广播实时重建时不留「看不见的筛选」
+  if (activeTypeFilter === 'image' && quickAccessCfg.image !== true) setTypeFilter('all');
+  if (activeTypeFilter === 'file' && quickAccessCfg.file !== true) setTypeFilter('all');
+  if (activePinnedFilter === 'pinned-only' && quickAccessCfg.pinned !== true) setPinnedFilter('all');
+  if (activeTagFilter === 'link' && (quickAccessCfg.link !== true || !linkAvailable)) {
+    activeTagFilter = null;
+    renderTagFilter();
+    syncFilterBadge();
+    renderActiveList(filterHistory(fullHistory));
+    if (headerHoverUi) headerHoverUi.markListRebuilt();
+    dockEffect.handleRendered();
+    updateStats();
+  }
+}
+
+/**
+ * 应用筛选直达项配置（2026-12-07 调研落地）：启动拉取 / 托盘广播共用入口；
+ * 防御性归一（非法/缺省回落默认：图片/链接开、文件/置顶关）后重建按钮组。
+ */
+function applyQuickAccessConfig(cfg: { image?: boolean; link?: boolean; file?: boolean; pinned?: boolean } | null): void {
+  const src = (cfg && typeof cfg === 'object') ? cfg : null;
+  quickAccessCfg = {
+    image: (src ? src.image : undefined) !== false,
+    link: (src ? src.link : undefined) !== false,
+    file: (src ? src.file : undefined) === true,
+    pinned: (src ? src.pinned : undefined) === true,
+  };
+  rebuildQuickAccessButtons();
+}
+
+// 启动即按默认值收敛按钮组（防 HTML 预置四按钮闪现），配置拉取后再修正（2026-12-07）
+rebuildQuickAccessButtons();
+
+/**
+ * 清除全部 chip 类筛选（2026-12-07 spec R9）：清类型与标签，**不动搜索词**。
+ * 供筛选空态的「清除筛选」按钮回调（renderCtx → handlers.onClearFilters）。
+ */
+function clearChipFilters(): void {
+  activeTypeFilter = 'all';
+  activeTimeFilter = 'all'; // 2026-12-07 维度扩展：清除筛选覆盖时间段/置顶
+  activePinnedFilter = 'all';
+  activeTagFilter = null;
+  renderTagFilter();
+  renderTimeFilter();
+  renderPinnedFilter();
+  renderActiveList(filterHistory(fullHistory));
+  if (headerHoverUi) headerHoverUi.markListRebuilt();
+  dockEffect.handleRendered();
+  updateStats();
+}
+
+/**
+ * 设置类型筛选并刷新列表（2026-12-07 spec R4）：
+ * 与标签、搜索为独立维度（交集），不清除标签筛选。
+ * @param {HistoryTypeFilter} type 目标类型；'all' = 取消类型筛选
+ */
+function setTypeFilter(type: HistoryTypeFilter): void {
+  activeTypeFilter = type;
+  renderTypeFilter();
+  syncFilterBadge();
+  renderActiveList(filterHistory(fullHistory));
+  if (headerHoverUi) headerHoverUi.markListRebuilt(); // 列表重建后的帧内不做 FLIP（只瞬切）
+  dockEffect.handleRendered(); // 状态对齐
+  updateStats();
+}
+
+/**
+ * 设置时间段筛选并刷新列表（2026-12-07 维度扩展）：与类型/标签/搜索为独立维度
+ * （交集），不清除其它筛选。
+ * @param {HistoryTimeFilter} range 目标时段；'all' = 取消时间段筛选
+ */
+function setTimeFilter(range: HistoryTimeFilter): void {
+  activeTimeFilter = range;
+  renderTimeFilter();
+  syncFilterBadge();
+  renderActiveList(filterHistory(fullHistory));
+  if (headerHoverUi) headerHoverUi.markListRebuilt();
+  dockEffect.handleRendered();
+  updateStats();
+}
+
+/**
+ * 设置置顶筛选并刷新列表（2026-12-07 维度扩展）：独立维度语义同 setTimeFilter。
+ * @param {HistoryPinnedFilter} mode 目标模式；'all' = 取消置顶筛选
+ */
+function setPinnedFilter(mode: HistoryPinnedFilter): void {
+  activePinnedFilter = mode;
+  renderPinnedFilter();
+  syncFilterBadge();
+  renderActiveList(filterHistory(fullHistory));
+  if (headerHoverUi) headerHoverUi.markListRebuilt();
+  dockEffect.handleRendered();
+  updateStats();
+}
 // 点击浮层外关闭（capture 阶段，先于列表条目的点击处理器；浮层内点击不关）
 document.addEventListener('pointerdown', (e) => {
   if (!filterPopoverOpen) return;
@@ -1748,6 +2237,43 @@ listEl.addEventListener('mousedown', (e) => {
 
 // ========== 标签筛选条：容器委托点击（全量重建不丢监听） ==========
 // 同 chip 再点取消回全部；条目上的 tag-chip 是纯展示 span，不参与点击。
+// 类型分区：容器委托点击（2026-12-07 spec R2）。与标签分区同一套 chip 视觉，
+// 以 data-type 区分；再点同一 chip 取消回「全部」。
+if (typeFilterEl) {
+  typeFilterEl.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null;
+    const chip = target && target.closest ? target.closest<HTMLElement>('.tag-filter-chip') : null;
+    if (!chip || !typeFilterEl.contains(chip)) return;
+    const picked = chip.dataset.type as HistoryTypeFilter | undefined;
+    if (!picked) return;
+    setTypeFilter((picked !== 'all' && activeTypeFilter === picked) ? 'all' : picked);
+  });
+}
+
+// 时间段分区：容器委托点击（2026-12-07 维度扩展）。data-range 区分；再点同 chip 取消回「全部」。
+if (timeFilterEl) {
+  timeFilterEl.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null;
+    const chip = target && target.closest ? target.closest<HTMLElement>('.tag-filter-chip') : null;
+    if (!chip || !timeFilterEl.contains(chip)) return;
+    const picked = chip.dataset.range as HistoryTimeFilter | undefined;
+    if (!picked) return;
+    setTimeFilter((picked !== 'all' && activeTimeFilter === picked) ? 'all' : picked);
+  });
+}
+
+// 置顶分区：容器委托点击（2026-12-07 维度扩展）。data-mode 区分；语义同时间段分区。
+if (pinFilterEl) {
+  pinFilterEl.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null;
+    const chip = target && target.closest ? target.closest<HTMLElement>('.tag-filter-chip') : null;
+    if (!chip || !pinFilterEl.contains(chip)) return;
+    const picked = chip.dataset.mode as HistoryPinnedFilter | undefined;
+    if (!picked) return;
+    setPinnedFilter((picked !== 'all' && activePinnedFilter === picked) ? 'all' : picked);
+  });
+}
+
 tagFilterEl!.addEventListener('click', (e) => {
   const target = e.target as HTMLElement | null;
   const chip = target && target.closest ? target.closest<HTMLElement>('.tag-filter-chip') : null;
@@ -1773,8 +2299,12 @@ document.addEventListener('visibilitychange', () => {
   if (searchQuery.trim() !== '') {
     openSearch({ focus: false });
   }
-  const had = activeTagFilter !== null;
+  const had = activeTagFilter !== null || activeTypeFilter !== 'all'
+    || activeTimeFilter !== 'all' || activePinnedFilter !== 'all';
   activeTagFilter = null;
+  activeTypeFilter = 'all'; // 类型筛选与标签同生命周期：窗口重显时重置（spec Q3 现状）
+  activeTimeFilter = 'all'; // 时间段/置顶筛选同生命周期：窗口重显时重置（2026-12-07 维度扩展）
+  activePinnedFilter = 'all';
   renderTagFilter();
   if (had) {
     renderActiveList(filterHistory(fullHistory));
@@ -2071,8 +2601,12 @@ if (window.clipboardAPI && typeof window.clipboardAPI.onWindowVisibility === 'fu
     if (!v) return;
     // 重显动作（原 document visibilitychange 语义迁移）：
     if (searchQuery.trim() !== '') openSearch({ focus: false }); // 搜索态重显自洽
-    const had = activeTagFilter !== null;
+    const had = activeTagFilter !== null || activeTypeFilter !== 'all'
+      || activeTimeFilter !== 'all' || activePinnedFilter !== 'all';
     activeTagFilter = null;
+    activeTypeFilter = 'all'; // 类型筛选与标签同生命周期：窗口重显时重置
+    activeTimeFilter = 'all'; // 时间段/置顶筛选同生命周期：窗口重显时重置（2026-12-07）
+    activePinnedFilter = 'all';
     renderTagFilter();
     if (had) {
       renderActiveList(filterHistory(fullHistory));
@@ -2093,6 +2627,71 @@ window.__clipSenseHeaderSnap = function () {
 initTagSettings();
 if (window.clipboardAPI && window.clipboardAPI.onTagSettingsUpdated) {
   window.clipboardAPI.onTagSettingsUpdated((s) => applyTagSettings(s));
+}
+
+// 筛选直达项：启动拉取配置 + 订阅托盘变更广播（2026-12-07 调研落地，对齐 tag-settings 模式）
+async function initQuickAccessConfig(): Promise<void> {
+  try {
+    if (!window.clipboardAPI || typeof window.clipboardAPI.getQuickAccessConfig !== 'function') return;
+    const cfg = await window.clipboardAPI.getQuickAccessConfig();
+    applyQuickAccessConfig(cfg);
+  } catch (err) {
+    console.warn('[QuickAccess] 读取直达项配置失败（按默认降级）:', err && (err as Error).message);
+  }
+}
+initQuickAccessConfig();
+if (window.clipboardAPI && window.clipboardAPI.onQuickAccessChanged) {
+  window.clipboardAPI.onQuickAccessChanged((cfg) => applyQuickAccessConfig(cfg));
+}
+
+// ========== 面板元素显隐（2026-12-07 小M 拍板：主面板 UI 元素托盘可配） ==========
+// 三个配置项：showStatsBadge（统计徽章）/ showDateGroups（日期分组头）/ showTagChips（条目标签片）。
+// 托盘「界面·面板元素」勾选即写盘并广播 panel-ui-changed（同「筛选直达项」模式）；
+// 默认全 true（归一回落，老用户无感）。日期分组/标签片经 renderCtx getter（上方）注入
+// renderer.ts 对应渲染分支生效（分组头不插入、chips 不构建——非 CSS 硬藏，无布局残影）。
+type PanelUiConfig = { showStatsBadge: boolean; showDateGroups: boolean; showTagChips: boolean };
+const PANEL_UI_DEFAULT: PanelUiConfig = { showStatsBadge: true, showDateGroups: true, showTagChips: true };
+let panelUiCfg: PanelUiConfig = { ...PANEL_UI_DEFAULT };
+
+/** 徽章显隐应用（2026-12-07）：stats-show 类即徽章自身显隐状态机（CSS「由 JS 切显示」），
+ *  配置关闭移除该类回 display:none 基态——非对已渲染结构的 CSS 硬藏。 */
+function applyStatsBadgeVisibility(): void {
+  const badge = document.getElementById('statsBadge');
+  if (!badge) return;
+  badge.classList.toggle('stats-show', panelUiCfg.showStatsBadge !== false);
+}
+
+/**
+ * 应用面板元素配置（2026-12-07）：启动拉取 / 托盘广播共用入口；防御性归一
+ *（缺省/非法回落默认 true）→ 徽章显隐 + 列表重渲染即时生效。
+ */
+function applyPanelUiConfig(cfg: Partial<PanelUiConfig> | null): void {
+  const src = (cfg && typeof cfg === 'object') ? cfg : null;
+  panelUiCfg = {
+    showStatsBadge: (src ? src.showStatsBadge : undefined) !== false,
+    showDateGroups: (src ? src.showDateGroups : undefined) !== false,
+    showTagChips: (src ? src.showTagChips : undefined) !== false,
+  };
+  applyStatsBadgeVisibility();
+  // 列表内容随配置重渲染（分组头/标签片即时增删；对齐 quick-access 广播重建模式）
+  renderActiveList(filterHistory(fullHistory));
+  if (headerHoverUi) headerHoverUi.markListRebuilt();
+  dockEffect.handleRendered();
+}
+
+// 面板元素显隐：启动拉取配置 + 订阅托盘变更广播（2026-12-07，对齐 quick-access 模式）
+async function initPanelUiConfig(): Promise<void> {
+  try {
+    if (!window.clipboardAPI || typeof window.clipboardAPI.getPanelUiConfig !== 'function') return;
+    const cfg = await window.clipboardAPI.getPanelUiConfig();
+    applyPanelUiConfig(cfg);
+  } catch (err) {
+    console.warn('[PanelUi] 读取面板元素配置失败（按默认降级）:', err && (err as Error).message);
+  }
+}
+initPanelUiConfig();
+if (window.clipboardAPI && window.clipboardAPI.onPanelUiChanged) {
+  window.clipboardAPI.onPanelUiChanged((cfg) => applyPanelUiConfig(cfg));
 }
 
 // 自定义标签规则（二期 P2，2026-10-11）：启动拉取 + 变更订阅（托盘开关/管理面板共用）

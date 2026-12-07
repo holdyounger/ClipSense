@@ -98,6 +98,32 @@ const I18N: Record<LangCode, I18nDict> = {
     tagAddress: '地址',
     tagIppub: '公网 IP',
     filterAll: '全部',
+    filterEntry: '筛选', // 徽标无筛选时的入口语义（2026-12-07 交互层级修正：「全部」无法代表时间/置顶维度）
+    // 类型快捷筛选（2026-12-07）：筛选入口文案 + 类型分区 + 空态/提示（spec R1/R2/R9/R10/R12）
+    filterTitle: '筛选',
+    filterHead: '筛选',
+    filterTypeHead: '类型',
+    filterTagHead: '标签',
+    typeAll: '全部',
+    typeText: '文本',
+    typeImage: '图片',
+    typeFile: '文件',
+    typeRich: '富文本',
+    quickImage: '只看图片',
+    quickLink: '只看链接', // 链接直达（2026-12-07 调研落地，复用 link 标签筛选）
+    quickFile: '只看文件', // 直达按钮组（2026-12-07 交互层级修正）
+    quickPinned: '只看置顶', // 直达按钮组（2026-12-07 交互层级修正）
+    // 筛选维度扩展（2026-12-07）：时间段 + 置顶分区（与类型分区同 UI 同语义，交集叠加，R12 同口径）
+    filterTimeHead: '时间',
+    timeAll: '全部',
+    timeToday: '今天',
+    timeWeek: '近 7 天',
+    filterPinHead: '置顶',
+    pinAll: '全部',
+    pinOnly: '仅置顶',
+    noMatchFilter: '没有符合筛选的条目',
+    clearFilters: '清除筛选',
+    filterNoMatchNormal: '筛选无匹配的普通条目',
     // Header 可变高度辅助行（方案 A 2026-09-28 拍板：共 N 条 · 上次复制时间）
     headerMeta: (total: number, rel: string) => `共 ${total} 条 · 上次复制 ${rel}` as string,
   },
@@ -172,6 +198,32 @@ const I18N: Record<LangCode, I18nDict> = {
     tagAddress: 'Address',
     tagIppub: 'Public IP',
     filterAll: 'All',
+    filterEntry: 'Filter', // Badge entry copy when no filter is active (2026-12-07 hierarchy fix)
+    // Type quick filter (2026-12-07): entry copy + type section + empty/hint (spec R1/R2/R9/R10/R12)
+    filterTitle: 'Filter',
+    filterHead: 'Filter',
+    filterTypeHead: 'Type',
+    filterTagHead: 'Tags',
+    typeAll: 'All',
+    typeText: 'Text',
+    typeImage: 'Images',
+    typeFile: 'Files',
+    typeRich: 'Rich text',
+    quickImage: 'Images only',
+    quickLink: 'Links only', // Quick-access group (2026-12-07 research: link via tag filter)
+    quickFile: 'Files only', // Quick-access group (2026-12-07 hierarchy fix)
+    quickPinned: 'Pinned only', // Quick-access group (2026-12-07 hierarchy fix)
+    // Filter dimensions (2026-12-07): time range + pinned sections (same UI/semantics as type, intersect; R12)
+    filterTimeHead: 'Time',
+    timeAll: 'All',
+    timeToday: 'Today',
+    timeWeek: 'Last 7 days',
+    filterPinHead: 'Pinned',
+    pinAll: 'All',
+    pinOnly: 'Pinned only',
+    noMatchFilter: 'No items match the current filters',
+    clearFilters: 'Clear filters',
+    filterNoMatchNormal: 'No unpinned items match the filters',
     // Header hover meta line (Plan A, 2026-09-28)
     headerMeta: (total: number, rel: string) => `${total} items · last copy ${rel}` as string,
   },
