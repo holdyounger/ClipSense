@@ -187,6 +187,10 @@ interface IndexStorageApi {
   setMaxHistory: (max: number) => void;
   getTagSettings: () => IndexTagSettings;
   setTagSettings: (settings: IndexTagSettings) => void;
+  getQuickAccess: () => { image: boolean; link: boolean; file: boolean; pinned: boolean };
+  setQuickAccess: (key: 'image' | 'link' | 'file' | 'pinned', value: boolean) => void;
+  getPanelUiConfig: () => { showStatsBadge: boolean; showDateGroups: boolean; showTagChips: boolean };
+  setPanelUiConfig: (key: 'showStatsBadge' | 'showDateGroups' | 'showTagChips', value: boolean) => void;
   getLastShownVersion: () => string;
   setLastShownVersion: (v: string) => void;
   getAltPassTipShown: () => boolean;
@@ -873,6 +877,12 @@ window.__clipSenseBarHover = function (on) {
   /** 托盘菜单模板（原 Menu.buildFromTemplate 数组原地搬移，click 业务逻辑零改动）。
    *  由 _traySerialize() 转成可下发模型；透明度两入口在序列化时转为内嵌滑块节点。 */
   _trayTemplate(): any[] {
+    // 筛选直达项初值快照（2026-12-07 调研落地）：默认 图片/链接 开、文件/置顶 关
+    const qa = this.storage.getQuickAccess();
+    // 面板元素显隐初值快照（2026-12-07 小M 拍板）：统计徽章/日期分组/标签 chips 默认全开。
+    // 经 self 方法取值（同 _buildHideDelaySubmenu 等模板 self 调用惯例），不直调 storage——
+    // 既有 quick-access-config 测试的 storage 桩无此方法，间接层让其 proxy 兜底不炸。
+    const pui = this._panelUiPrefs();
     return [
       { label: '显示/隐藏', click: () => this.toggleWindow() },
       // 2026-12-01：检查更新改为独立窗口（原气泡通知无进度展示），开窗即自动检查
@@ -1080,6 +1090,30 @@ window.__clipSenseBarHover = function (on) {
         label: '自动打标签',
         submenu: this._buildTagSettingsSubmenu(),
       },
+      {
+        // 筛选直达项（2026-12-07 调研落地）：头部直达按钮组按配置渲染，
+        // 默认 图片/链接 两按钮；文件/置顶撤出直达组但浮层 chip 保留。
+        // 本组四 checkbox 勾选即写配置并实时广播生效（对齐 petClickSummon 模式）。
+        // checkbox 语义 keepOpen：序列化器对 checkbox 默认 keepOpen（点完不关窗，连续勾选）。
+        label: '筛选直达项',
+        submenu: [
+          { label: '图片', type: 'checkbox', checked: qa.image, click: (menuItem: { checked: boolean }) => this._setQuickAccess('image', menuItem.checked) },
+          { label: '链接', type: 'checkbox', checked: qa.link, click: (menuItem: { checked: boolean }) => this._setQuickAccess('link', menuItem.checked) },
+          { label: '文件', type: 'checkbox', checked: qa.file, click: (menuItem: { checked: boolean }) => this._setQuickAccess('file', menuItem.checked) },
+          { label: '置顶', type: 'checkbox', checked: qa.pinned, click: (menuItem: { checked: boolean }) => this._setQuickAccess('pinned', menuItem.checked) },
+        ],
+      },
+      {
+        // 面板元素显隐（2026-12-07 小M 拍板）：主面板统计徽章/日期分组/标签 chips 三项可配，
+        // 默认全开（老用户无感）。同「筛选直达项」模式：checkbox 语义 keepOpen（序列化器对
+        // checkbox 默认 keepOpen，点完不关窗），勾选即写配置并实时广播生效。
+        label: '面板元素',
+        submenu: [
+          { label: '统计徽章', type: 'checkbox', checked: pui.showStatsBadge, click: (menuItem: { checked: boolean }) => this._setPanelUi('showStatsBadge', menuItem.checked) },
+          { label: '日期分组', type: 'checkbox', checked: pui.showDateGroups, click: (menuItem: { checked: boolean }) => this._setPanelUi('showDateGroups', menuItem.checked) },
+          { label: '标签 chips', type: 'checkbox', checked: pui.showTagChips, click: (menuItem: { checked: boolean }) => this._setPanelUi('showTagChips', menuItem.checked) },
+        ],
+      },
       { type: 'separator' },
       { type: 'separator' },
       { label: '退出', click: () => { this.monitor.finalizeClear(); this.monitor.flushSync(); app.exit(0); } },
@@ -1091,6 +1125,34 @@ window.__clipSenseBarHover = function (on) {
    *  杜绝 npm start（未设 NODE_ENV）也冒出调试入口。 */
   _debugAllowed(): boolean {
     return isDebugMenuAllowed(app.isPackaged, process.env.NODE_ENV);
+  }
+
+  /** 筛选直达项开关（2026-12-07 调研落地）：托盘勾选即落盘 + 广播主面板实时重建按钮组
+   *  （对齐 petClickSummon 模式：_writeConfig + 立即应用；写失败不影响广播降级值）。 */
+  _setQuickAccess(key: 'image' | 'link' | 'file' | 'pinned', value: boolean): void {
+    try { this.storage.setQuickAccess(key, value); } catch (_) { /* 落盘失败静默，广播照发 */ }
+    const mw = this.mainWindow;
+    if (mw && !mw.isDestroyed()) {
+      mw.webContents.send('quick-access-changed', this.storage.getQuickAccess());
+    }
+    _modDiag('[QuickAccess] ' + key + '=' + (value === true));
+  }
+
+  /** 面板元素显隐开关（2026-12-07 小M 拍板）：托盘勾选即落盘 + 广播主面板实时生效
+   *  （同 _setQuickAccess 模式：_writeConfig + 立即应用；写失败不影响广播降级值）。 */
+  _setPanelUi(key: 'showStatsBadge' | 'showDateGroups' | 'showTagChips', value: boolean): void {
+    try { this.storage.setPanelUiConfig(key, value); } catch (_) { /* 落盘失败静默，广播照发 */ }
+    const mw = this.mainWindow;
+    if (mw && !mw.isDestroyed()) {
+      mw.webContents.send('panel-ui-changed', this.storage.getPanelUiConfig());
+    }
+    _modDiag('[PanelUi] ' + key + '=' + (value === true));
+  }
+
+  /** 面板元素显隐配置读取（2026-12-07）：_trayTemplate 的 self 取值缝（存储归一在
+   *  storage.getPanelUiConfig；本方法仅为模板与 storage 解耦，便于桩替）。 */
+  _panelUiPrefs(): { showStatsBadge: boolean; showDateGroups: boolean; showTagChips: boolean } {
+    return this.storage.getPanelUiConfig();
   }
 
   /** 托盘菜单 DevTools 是否实际打开（2026-11-30）：blur 让位的唯一依据。
@@ -3462,6 +3524,12 @@ window.__clipSenseBarHover = function (on) {
 
     // 自动打标签设置（渲染层启动拉取；变更经 tag-settings-updated 广播）
     ipcMain.handle('get-tag-settings', () => this.storage.getTagSettings());
+
+    // 筛选直达项配置（2026-12-07 调研落地）：渲染层启动拉取；托盘勾选变更经 quick-access-changed 广播
+    ipcMain.handle('get-quick-access-config', () => this.storage.getQuickAccess());
+
+    // 面板元素显隐配置（2026-12-07 小M 拍板）：渲染层启动拉取；托盘勾选变更经 panel-ui-changed 广播
+    ipcMain.handle('get-panel-ui-config', () => this.storage.getPanelUiConfig());
 
     // ========== 倒计时 ==========
 
