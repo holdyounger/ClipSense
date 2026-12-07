@@ -54,6 +54,8 @@ interface StorageItem {
     title: string;
     dueText: string;
     dueLabel: string;
+    /** 绝对到期时间 epoch ms（2026-12-03）：仅类型透传，展示层据此随当前时间动态推导 */
+    dueAt?: number;
     priority: 'low' | 'medium' | 'high';
     tags: string[];
     completed: boolean;
@@ -79,6 +81,26 @@ interface StorageDirs {
 }
 
 /** 标签设置（总开关 + 逐标签开关，2026-09-09） */
+/** 筛选直达项配置（2026-12-07 调研落地）：扁平键独立存储，托盘「界面·筛选直达项」可配。
+ *  快捷键语义：quickAccessImage / quickAccessLink / quickAccessFile / quickAccessPinned。
+ *  默认值（对齐调研拍板）：图片/链接 true，文件/置顶 false —— 文件/置顶撤出直达组，
+ *  但浮层 chip 保留；老用户升级后直达组三按钮变两按钮属预期变化。 */
+interface QuickAccessConfig {
+  image: boolean;
+  link: boolean;
+  file: boolean;
+  pinned: boolean;
+}
+
+/** 主面板 UI 元素显隐配置（2026-12-07 小M 拍板）：扁平键独立存储，托盘「界面·面板元素」可配。
+ *  快捷键语义：showStatsBadge（统计徽章）/ showDateGroups（日期分组头）/ showTagChips（条目标签片）。
+ *  默认全 true —— 三元素本就常驻显示，老用户升级后无感。 */
+interface PanelUiConfig {
+  showStatsBadge: boolean;
+  showDateGroups: boolean;
+  showTagChips: boolean;
+}
+
 interface TagSettings {
   enabled: boolean;
   tags: Record<string, boolean>;
@@ -465,6 +487,62 @@ class HistoryStorage {
   setTagSchemaVersion(v: number): void {
     if (typeof v !== 'number' || v < 1) return;
     this._writeConfig({ tagSchemaVersion: v });
+  }
+
+  /**
+   * 读取筛选直达项配置（2026-12-07）：逐键取值 + 缺省回落（图片/链接开、文件/置顶关）。
+   * 存量用户配置无这四个键 → 全部走默认，渲染层直达组从三按钮变两按钮为预期。
+   */
+  getQuickAccess(): QuickAccessConfig {
+    const cfg = this._readConfig();
+    return {
+      image: cfg.quickAccessImage !== false,
+      link: cfg.quickAccessLink !== false,
+      file: cfg.quickAccessFile === true,
+      pinned: cfg.quickAccessPinned === true,
+    };
+  }
+
+  /**
+   * 写入单个筛选直达项开关（2026-12-07）：扁平键合并写入（_writeConfig 为浅合并 patch，
+   * 不动同文件其他配置）；托盘 checkbox 勾选即写，随后主进程广播 quick-access-changed。
+   */
+  setQuickAccess(key: keyof QuickAccessConfig, value: boolean): void {
+    const keyMap: Record<keyof QuickAccessConfig, string> = {
+      image: 'quickAccessImage', link: 'quickAccessLink',
+      file: 'quickAccessFile', pinned: 'quickAccessPinned',
+    };
+    const flatKey = keyMap[key];
+    if (!flatKey) return;
+    this._writeConfig({ [flatKey]: value === true });
+  }
+
+  /**
+   * 读取主面板 UI 元素显隐配置（2026-12-07）：逐键取值 + 缺省回落全 true。
+   * 存量用户配置无这三个键 → 全部走默认，三元素照常显示为预期。
+   */
+  getPanelUiConfig(): PanelUiConfig {
+    const cfg = this._readConfig();
+    return {
+      showStatsBadge: cfg.showStatsBadge !== false,
+      showDateGroups: cfg.showDateGroups !== false,
+      showTagChips: cfg.showTagChips !== false,
+    };
+  }
+
+  /**
+   * 写入单个面板元素显隐开关（2026-12-07）：扁平键合并写入（_writeConfig 为浅合并 patch，
+   * 不动同文件其他配置）；托盘 checkbox 勾选即写，随后主进程广播 panel-ui-changed。
+   */
+  setPanelUiConfig(key: keyof PanelUiConfig, value: boolean): void {
+    const keyMap: Record<keyof PanelUiConfig, string> = {
+      showStatsBadge: 'showStatsBadge',
+      showDateGroups: 'showDateGroups',
+      showTagChips: 'showTagChips',
+    };
+    const flatKey = keyMap[key];
+    if (!flatKey) return;
+    this._writeConfig({ [flatKey]: value === true });
   }
 
   /**

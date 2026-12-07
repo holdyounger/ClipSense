@@ -12,6 +12,8 @@
  *
  * 日期边界（一期）：今天/明天/后天/周X/中文数字点/阿拉伯数字点/HH:MM；
  *   不支持「下周三/月底/季度末」，靠确认卡片可清除兜底。
+ * 到期绝对时间（2026-12-03）：parseTodo 额外产 dueAt（epoch ms），展示层按当前日期动态
+ *   推导「今天/明天/后天/M月D日（+已过期）」，修复相对日期被固化为文本快照的缺陷。
  */
 (function () {
   'use strict';
@@ -24,6 +26,8 @@
     title: string;
     dueText: string;
     dueLabel: string;
+    /** 绝对到期时间（epoch ms）（2026-12-03）：由日期片段解析而来，展示层据此随当前时间动态推导 */
+    dueAt?: number;
     priority: Priority;
     tags: string[];
     completed: boolean;
@@ -31,13 +35,24 @@
     sourceLine?: number;
   }
 
+  /** 动态到期展示所需的宽松视图字段（兼容无 dueAt 的遗留条目）（2026-12-03） */
+  interface TodoDueView {
+    dueAt?: number;
+    dueText?: string;
+    dueLabel?: string;
+    createdAt?: number;
+  }
+
   interface TodoUtilsApi {
     MAX_INPUT_LENGTH: number;
-    parseTodo: (text: string) => TodoData;
+    /** referenceNow（2026-12-03）：可注入「现在」，供遗留数据现场重算与测试用；默认 Date.now() */
+    parseTodo: (text: string, referenceNow?: number) => TodoData;
     nonEmptyLines: (text: string) => string[];
     isAutoCandidate: (item: { tags?: string[]; todo?: unknown; type?: string; text?: string; semanticScore?: number }) => boolean;
     isSensitiveTags: (tags: string[] | null | undefined) => boolean;
     plainTitle: (text: string) => string;
+    /** 到期展示标签随当前时间动态推导（2026-12-03）；取不到绝对时间时回退 dueLabel 原文 */
+    formatTodoDueLabel: (todo: TodoDueView, now?: number) => string;
   }
 
   // ==================== 常量 ====================
@@ -162,13 +177,179 @@
     return v === undefined ? null : v;
   }
 
+  // ==================== 绝对到期时间（2026-12-03 日期随时间更新缺陷修复） ====================
+
+  /** 本地时区当天零点（2026-12-03） */
+  function startOfDayTs(ts: number): number {
+    const d = new Date(ts);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+
+  /** 某天零点 + n 天（走 Date.setDate，避免夏令时下毫秒直加漂移）（2026-12-03） */
+  function addDaysFromMidnight(midnight: number, n: number): number {
+    const d = new Date(midnight);
+    d.setDate(d.getDate() + n);
+    return d.getTime();
+  }
+
+  /** 周中文名 → getDay 数字（周日为 0）（2026-12-03） */
+  const WEEKDAY_CN: Record<string, number> = {
+    '日': 0, '天': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6,
+  };
+
+  /** 从片段提取钟点数值（已按时段词换算 24h）（2026-12-03，与 dueLabel 口径同源防漂移） */
+  function clockPartsOf(s: string): { h: number; m: number } | null {
+    const m = s.match(RE_CLOCK_TOKEN);
+    if (!m) return null;
+    const c = m[0];
+    let h: number | null = null;
+    let min = 0;
+    const hm24 = c.match(/(\d{1,2}):(\d{2})/);
+    if (hm24) {
+      h = +hm24[1];
+      min = +hm24[2];
+    } else {
+      const hm = c.match(/^([零〇一二三四五六七八九十两]+|\d{1,2})\s*点/);
+      if (hm) {
+        h = cnHour(hm[1]);
+        if (/半/.test(c)) min = 30;
+        else {
+          const mm = c.match(/(\d{1,2})分/);
+          if (mm) min = +mm[1];
+        }
+      }
+    }
+    if (h === null) return null;
+    if (/下午|晚上|中午/.test(s) && h < 12) h += 12;
+    return { h, m: min };
+  }
+
+  /** 片段 →「HH:MM」展示钟点（parseTodo 与动态展示共用同一实现）（2026-12-03） */
+  function clockLabelOf(s: string): string {
+    const p = clockPartsOf(s);
+    if (!p) return '';
+    return String(p.h).padStart(2, '0') + ':' + String(p.m).padStart(2, '0');
+  }
+
+  /**
+   * 日期片段 → 绝对到期时间（epoch ms），解析不了返回 null（2026-12-03）。
+   * 词汇表与 parseTodo 抽取口径一致（不发明抽取器不支持的词汇）：
+   *   - 今天/明天/后天 → 当日/次日/第三日
+   *   - 周X → 下一个对应星期（同日且钟点已过则顺延一周）
+   *   - M月D日 → 今年；早于今日超过约半年视为明年（覆盖 12 月写「1月5日」的跨年场景）
+   *   - 仅钟点（可带时段词，如「晚上8点」）→ 当日；该时刻已过则顺延一天（避免新建即已过期）
+   * 无钟点归到当日零点：展示层「早于今日零点才算过期」，当天不会误报已过期。
+   */
+  function resolveDueAt(fragment: string, now: number): number | null {
+    if (typeof fragment !== 'string' || !fragment) return null;
+    const s = fragment.slice(0, 64);
+    const dayMatch = s.match(/(今天|明天|后天|周[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]?)/);
+    if (!dayMatch && !RE_CLOCK_TOKEN.test(s)) return null;
+    const parts = clockPartsOf(s);
+    const midnight = startOfDayTs(now);
+    const clockMs = parts ? parts.h * 3600000 + parts.m * 60000 : null;
+
+    if (!dayMatch) {
+      // 仅钟点（如「下午3点」「晚上8点」）：当日，已过则顺延一天
+      if (clockMs === null) return null;
+      let t = midnight + clockMs;
+      if (t < now) t = addDaysFromMidnight(midnight, 1) + clockMs;
+      return t;
+    }
+
+    const tok = dayMatch[0];
+    if (tok === '今天' || tok === '明天' || tok === '后天') {
+      const n = tok === '今天' ? 0 : (tok === '明天' ? 1 : 2);
+      const base = addDaysFromMidnight(midnight, n);
+      return clockMs === null ? base : base + clockMs;
+    }
+    if (tok[0] === '周') {
+      const target = WEEKDAY_CN[tok[1]];
+      if (target === undefined) return null;
+      const cur = new Date(now).getDay();
+      let ahead = (target - cur + 7) % 7;
+      if (ahead === 0 && clockMs !== null && midnight + clockMs <= now) {
+        ahead = 7; // 同日但钟点已过 → 下周同日（「下一个对应星期」）
+      }
+      const base = addDaysFromMidnight(midnight, ahead);
+      return clockMs === null ? base : base + clockMs;
+    }
+    // M月D日（绝对日期，无年份按最近语义补今年/明年）
+    const md = tok.match(/(\d{1,2})月(\d{1,2})/);
+    if (!md) return null;
+    const month = +md[1];
+    const day = +md[2];
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const year = new Date(now).getFullYear();
+    const hh = parts ? parts.h : 0;
+    const mi = parts ? parts.m : 0;
+    let cand = new Date(year, month - 1, day, hh, mi).getTime();
+    if (cand < midnight && midnight - cand > 183 * 86400000) {
+      cand = new Date(year + 1, month - 1, day, hh, mi).getTime();
+    }
+    return cand;
+  }
+
+  /**
+   * 条目的有效绝对到期时间（2026-12-03）：
+   *   有 dueAt 直接用；无 dueAt 的遗留条目用 createdAt 作参考时间现场解析 dueText 重算（不写盘）。
+   * 都取不到返回 null（展示回退 dueLabel 现状）。
+   */
+  function effectiveDueAt(todo: TodoDueView, now?: number): number | null {
+    if (!todo || typeof todo !== 'object') return null;
+    if (typeof todo.dueAt === 'number' && isFinite(todo.dueAt)) return todo.dueAt;
+    const frag = typeof todo.dueText === 'string' ? todo.dueText : '';
+    if (!frag) return null;
+    const ref = typeof todo.createdAt === 'number' && isFinite(todo.createdAt)
+      ? todo.createdAt
+      : (typeof now === 'number' && isFinite(now) ? now : Date.now());
+    return resolveDueAt(frag, ref);
+  }
+
+  /**
+   * 到期展示标签随当前时间推导（2026-12-03 修复「日期不随时间更新」缺陷）：
+   *   今天 15:00 / 明天 15:00 / 后天 15:00；更远或更早 → M月D日（跨年加年份）；
+   *   早于今日零点在末尾追加「· 已过期」（纯文本，不引入新颜色）。
+   * 时刻从 dueText 片段保留原有时分（无钟点保留时段词）。
+   * 取不到绝对时间时回退 dueLabel 原文（遗留兜底，现状）。
+   */
+  function formatTodoDueLabel(todo: TodoDueView, now?: number): string {
+    if (!todo || typeof todo !== 'object') return '';
+    const at = effectiveDueAt(todo, now);
+    if (at === null) return typeof todo.dueLabel === 'string' ? todo.dueLabel : '';
+    const ts = typeof now === 'number' && isFinite(now) ? now : Date.now();
+    const diff = Math.round((startOfDayTs(at) - startOfDayTs(ts)) / 86400000);
+    let base: string;
+    if (diff === 0) base = '今天';
+    else if (diff === 1) base = '明天';
+    else if (diff === 2) base = '后天';
+    else {
+      const d = new Date(at);
+      const y = d.getFullYear();
+      base = (y !== new Date(ts).getFullYear() ? y + '年' : '')
+        + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+    }
+    const frag = typeof todo.dueText === 'string' ? todo.dueText : '';
+    const clock = clockLabelOf(frag);
+    let tail = '';
+    if (clock) tail = ' ' + clock;
+    else {
+      const pm = frag.match(/上午|下午|晚上|中午|早上/);
+      if (pm) tail = ' ' + pm[0];
+    }
+    let label = base + tail;
+    if (at < startOfDayTs(ts)) label += ' · 已过期'; // 末尾追加（2026-12-03）
+    return label;
+  }
+
   /**
    * 结构化解析一段文本 → TodoData
    *
    * 日期时间点与时段词分开匹配（关键修复）：「下午3点」若用单一交替正则，
    * 「下午」在位置 0 先命中会丢掉小时；必须分别取 clock 与 period。
    */
-  function parseTodo(text: string): TodoData {
+  function parseTodo(text: string, referenceNow?: number): TodoData {
     const raw = typeof text === 'string' ? text.slice(0, MAX_INPUT_LENGTH) : '';
     const dayMatch = raw.match(/(明天|后天|今天|周[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]?)/);
     // 时间点：与 hasDeterministicTime 共用 RE_CLOCK_TOKEN（护栏后，URL 端口不再被截成钟点）
@@ -185,46 +366,29 @@
         + clockTok
         + (/前|之前/.test(raw) ? '前' : '');
 
-      let clockLabel = '';
-      if (clockMatch) {
-        const c = clockTok;
-        let h: number | null = null;
-        let m = '00';
-        const hm24 = c.match(/(\d{1,2}):(\d{2})/);
-        if (hm24) {
-          h = +hm24[1];
-          m = hm24[2];
-        } else {
-          const hm = c.match(/^([零〇一二三四五六七八九十两]+|\d{1,2})\s*点/);
-          if (hm) {
-            h = cnHour(hm[1]);
-            if (/半/.test(c)) m = '30';
-            else {
-              const mm = c.match(/(\d{1,2})分/);
-              if (mm) m = mm[1];
-            }
-          }
-        }
-        if (h !== null) {
-          if (/下午|晚上|中午/.test(raw) && h < 12) h += 12;
-          clockLabel = String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
-        }
-      }
+      // 钟点展示与绝对时间解析共用同一实现（2026-12-03 抽出 clockLabelOf，防两处漂移）
+      const clockLabel = clockLabelOf(raw);
       // 无钟点时保留时段词（对齐原型：「明天中午」不能只剩「明天」）
       dueLabel = (dayMatch ? dayMatch[0] : '')
         + (clockLabel ? ' ' + clockLabel : (periodMatch ? ' ' + periodMatch[0] : ''));
     }
 
-    return {
+    // （2026-12-03）「现在」可注入（遗留数据现场重算与测试用）；默认取当前时刻
+    const now = typeof referenceNow === 'number' && isFinite(referenceNow) ? referenceNow : Date.now();
+    const out: TodoData = {
       title: plainTitle(raw),
       dueText,
       dueLabel,
       priority: 'medium',
       tags: [],
       completed: false,
-      createdAt: Date.now(),
+      createdAt: now,
       sourceLine: 0,
     };
+    // （2026-12-03）片段可解析出绝对到期时间才带 dueAt；解析不了的片段不带（展示回退现状）
+    const dueAt = dueText ? resolveDueAt(dueText, now) : null;
+    if (dueAt !== null) out.dueAt = dueAt;
+    return out;
   }
 
   const api: TodoUtilsApi = {
@@ -234,6 +398,7 @@
     isAutoCandidate,
     isSensitiveTags,
     plainTitle,
+    formatTodoDueLabel,
   };
 
   if (typeof module !== 'undefined' && module.exports) {

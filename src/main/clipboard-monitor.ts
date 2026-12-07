@@ -81,6 +81,8 @@ interface MonitorHistoryItem {
     title: string;
     dueText: string;
     dueLabel: string;
+    /** 绝对到期时间 epoch ms（2026-12-03）：仅类型透传，展示层据此随当前时间动态推导 */
+    dueAt?: number;
     priority: 'low' | 'medium' | 'high';
     tags: string[];
     completed: boolean;
@@ -125,6 +127,112 @@ function makeRuleTagMeta(tags: unknown): Record<string, TagMetaEntry> | undefine
   const meta: Record<string, TagMetaEntry> = {};
   for (const t of tags) if (typeof t === 'string') meta[t] = { source: 'rule' };
   return Object.keys(meta).length > 0 ? meta : undefined;
+}
+
+/**
+ * 不可见字符候选（2026-12-04 空条目修复）：Unicode Cf 格式字符（零宽空格/连接符、双向控制、BOM…）
+ * + 组合连接符 + 谚文填充 + 变体选择符。其中空白类（BOM）与软连字符（行尾显示成「-」）
+ * 在 isBlankText 里放行，只有「不占可见字形」的才被剔除。
+ */
+const INVISIBLE_FORMAT_RE = /[\p{Cf}\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+
+/**
+ * 文本是否「无可见内容」（2026-12-04 空条目修复）：
+ *   - 空串，或纯不可见字符（'\u200B'、'\u2063'…）→ true；
+ *   - 空白 + 不可见字符的混合（' \u200B '）→ true：渲染层空白可见设计只认 /^\s+$/，
+ *     这种混合会绕过它画成空白行；
+ *   - 纯空白（' \n\t '）→ false：那是既定有效内容（preview--whitespace 以
+ *     [空白字符 × N] + 转义符可见展示），这里不误伤。
+ * BOM（\s）与软连字符（行尾显示成「-」）按可见处理，不计入不可见字符。
+ */
+function isBlankText(text: unknown): boolean {
+  if (typeof text !== 'string' || text.length === 0) return true;
+  let stripped = false;
+  const rest = text.replace(INVISIBLE_FORMAT_RE, (ch) => {
+    if (/\s/.test(ch) || ch === '\u00AD') return ch;
+    stripped = true;
+    return '';
+  });
+  if (rest.length === 0) return true;
+  return stripped && /^\s+$/.test(rest);
+}
+
+/**
+ * 解 HTML 实体（2026-12-04 空条目修复）：常用命名实体 + 十进制/十六进制数字实体；
+ * 单遍替换，&amp;lt; 不会二次解码成 <。未知实体原样保留。
+ */
+function decodeHtmlEntities(s: string): string {
+  return s.replace(/&(#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]*);/g, (whole, body: string) => {
+    if (body.charCodeAt(0) !== 35 /* # */) {
+      switch (body.toLowerCase()) {
+        case 'nbsp': return ' ';
+        case 'lt': return '<';
+        case 'gt': return '>';
+        case 'quot': return '"';
+        case 'apos': return "'";
+        case 'amp': return '&';
+        default: return whole;
+      }
+    }
+    const hex = body[1] === 'x' || body[1] === 'X';
+    const code = parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10);
+    // 越界 / 代理区 / 0 一律原样保留（String.fromCodePoint 会抛 RangeError）
+    if (!Number.isFinite(code) || code <= 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) return whole;
+    return String.fromCodePoint(code);
+  });
+}
+
+/**
+ * HTML → 可见纯文本（2026-12-04 空条目修复；主进程无 DOM，走轻量正则提取）：
+ * 去注释/脚本/样式 → 块级标签与 <br> 折行 → 去标签 → 解实体 → 行内空白折叠、去空行。
+ * 只用于入库兜底文案（plainText/preview/检索）；条目 HTML 从不参与渲染。
+ */
+function htmlToPlainText(html: string): string {
+  const noMarkup = html
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+    .replace(/<\s*\/?\s*(?:br|p|div|li|ul|ol|tr|td|th|table|dd|dt|h[1-6]|blockquote|pre|section|article|header|footer|title)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]*>/g, '');
+  const decoded = noMarkup.includes('&') ? decodeHtmlEntities(noMarkup) : noMarkup;
+  const lines = decoded.replace(/\r\n?/g, '\n').split('\n')
+    .map((line) => line.replace(/[\t \f\v\u00a0]+/g, ' ').trim());
+  return lines.filter((line) => line.length > 0).join('\n');
+}
+
+/** 取标签字符串上的属性值（双引号/单引号/无引号均可，实体解码）；无该属性返回空串（2026-12-04） */
+function htmlTagAttr(tag: string, name: string): string {
+  const m = new RegExp('\\s' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'>]+))', 'i').exec(tag);
+  return m ? decodeHtmlEntities(m[1] || m[2] || m[3] || '').trim() : '';
+}
+
+/**
+ * 富文本条目的可见文案（2026-12-04 空条目修复）：纯文本 → HTML 可见文本 → 首个链接 URL →
+ * 图片 alt / 图片地址（data: 内嵌图只给占位）。返回空串 = 这段 HTML 没有任何可见内容，
+ * 调用方据此不入库。
+ *
+ * 根因（小M 2026-12-04 报告「浏览器下载相关操作后列表出现一条空条目」）：剪贴板「只有 HTML、
+ * 没有纯文本」时，旧实现把 plainText 置为空串照样入库，渲染层 rich-text builder 的
+ * formatPreview('') 画出零高度正文——卡片只剩 meta 行（时间 · 富文本），即「空条目」。
+ */
+function resolveRichText(plainText: unknown, html: unknown): string {
+  if (typeof plainText === 'string' && plainText.trim().length > 0 && !isBlankText(plainText)) return plainText;
+  const markup = typeof html === 'string' ? html : '';
+  if (!markup) return '';
+  const text = htmlToPlainText(markup);
+  if (text) return text;
+  const linkTag = /<a\b[^>]*>/i.exec(markup);
+  if (linkTag) {
+    const href = htmlTagAttr(linkTag[0], 'href');
+    if (href) return href;
+  }
+  const imgTag = /<img\b[^>]*>/i.exec(markup);
+  if (imgTag) {
+    const alt = htmlTagAttr(imgTag[0], 'alt');
+    if (alt) return alt;
+    const src = htmlTagAttr(imgTag[0], 'src');
+    return src && !/^data:/i.test(src) ? src : '[图片]';
+  }
+  return '';
 }
 
 /** 标签识别选项（托盘「自动打标签」下发形态） */
@@ -228,6 +336,9 @@ class ClipboardMonitor {
    *   { kind: 'rich-text', html, plainText }                —— 富文本（仅无纯文本时）
    *
    * 探测优先级：图片 > 文件 > 纯文本 > 富文本
+   *
+   * 空内容口径（2026-12-04 空条目修复）：纯不可见字符的文本、无可见内容的 HTML 壳
+   * （<br> / &nbsp; / 空 div）一律按 empty 返回，不进归档；纯空白文本仍是有效内容。
    */
   /** Win32 GetClipboardSequenceNumber 惰性绑定（非 win32/失败 → null，退回全读路径） */
   _getClipboardSeq(): number | null {
@@ -296,7 +407,9 @@ class ClipboardMonitor {
 
       // 3. 纯文本（优先级高于富文本：绝大多数复制都带 text/plain，最干净）
       const text = clipboard.readText();
-      if (text) {
+      // （2026-12-04 空条目修复）纯不可见字符（零宽/双向控制/变体选择符…）不是有效内容：
+      // 入库后渲染成空白行且搜不到 → 不算文本，继续探测后面的 HTML（可从 HTML 提取可见文案）
+      if (text && !isBlankText(text)) {
         // 特殊情况：文本内容是 file:// 路径（首次启动时格式已冲刷，只剩纯文本）
         // 此时把它识别为「文件」而非普通文本
         const fileEntries = this._parseFileUriText(text);
@@ -313,17 +426,19 @@ class ClipboardMonitor {
       // 4. 富文本（仅当没有纯文本、但有 html 时才用）
       if (has('html')) {
         const html = clipboard.readHTML();
-        if (html && html.trim()) {
+        // （2026-12-04 空条目修复）HTML 必须含可见文本/链接/图片才归档——纯标签壳以前照样入库，
+        // 渲染成只有 meta 行的空卡片。可见文案在 _buildItem 里从 HTML 提取（标题 → URL → 图片）。
+        if (html && html.trim() && resolveRichText('', html)) {
           return { kind: 'rich-text', html, plainText: '' };
         }
       }
 
       return { kind: 'empty' };
     } catch (err) {
-      // 读取失败时降级为纯文本兜底
+      // 读取失败时降级为纯文本兜底（空内容口径与第 3 步一致，2026-12-04）
       try {
         const text = clipboard.readText();
-        return text ? { kind: 'text', text } : { kind: 'empty' };
+        return text && !isBlankText(text) ? { kind: 'text', text } : { kind: 'empty' };
       } catch (e) {
         return { kind: 'empty' };
       }
@@ -381,6 +496,9 @@ class ClipboardMonitor {
         if (/^\/[A-Za-z]:\//.test(filePath)) {
           filePath = filePath.slice(1);
         }
+        // （2026-12-04 空条目修复）裸 file:// / file:///（无路径）不成文件条目——name 为空的条目
+        // 在界面上只剩通用图标 + 「file」
+        if (!filePath) continue;
         const name = filePath.split(/[\\/]/).pop() || filePath;
         files.push({ uri: line, path: filePath, name });
       }
@@ -430,6 +548,8 @@ class ClipboardMonitor {
       } else if (/^\/[A-Za-z]\//.test(filePath)) {
         filePath = filePath.slice(1);
       }
+      // （2026-12-04 空条目修复）裸 file:// / file:///（无路径）跳过，不产生无名文件条目
+      if (!filePath) continue;
       const name = filePath.split(/[\\/]/).pop() || filePath;
       files.push({ uri: line, path: filePath, name });
     }
@@ -504,11 +624,13 @@ class ClipboardMonitor {
       this._seenHashes.delete(hash);
       console.warn('[Monitor] bump 定位失败（seen 有 history 无），重新归档:', hash);
     }
-    this._seenHashes.add(hash);
 
     // 按类型构造 item
+    // （2026-12-04 空条目修复）构造失败（无可见内容）不入库、也不进去重集合：
+    // _lastHash 已更新，同一内容不会每拍重算；它下次出现仍按新内容重新评估
     const item = this._buildItem(result);
     if (!item) return { changed: false, item: null };
+    this._seenHashes.add(hash);
 
     this.history.unshift(item);
     if (this.history.length > this.maxHistory) {
@@ -585,6 +707,9 @@ class ClipboardMonitor {
     switch (result.kind) {
       case 'text': {
         const text = result.text;
+        // （2026-12-04 空条目修复）入口第二道闸：空/纯不可见字符不构造条目
+        //（_readClipboard 已先判；纯空白文本不在此列，仍是有效内容）
+        if (isBlankText(text)) return null;
         // 链接识别：入库时算一次存 item.links，渲染时直接用（避免每次跑正则）
         let links: string[] | null = null;
         try {
@@ -651,7 +776,10 @@ class ClipboardMonitor {
         };
       }
       case 'rich-text': {
-        const plainText = result.plainText || '';
+        // （2026-12-04 空条目修复）可见文案：纯文本 → HTML 可见文本 → 链接 URL → 图片 alt/地址；
+        // 什么都提不出 = 无可见内容，返回 null 不入库（根因与证据链见 resolveRichText）
+        const plainText = resolveRichText(result.plainText, result.html);
+        if (!plainText) return null;
         return {
           ...base,
           type: 'rich-text',
@@ -1143,6 +1271,9 @@ class ClipboardMonitor {
       // 与 _migrateTags 幂等叠加：本方法先做 schema 门控全量重算，完成后 _migrateTags
       // 对残留 undefined（单条识别失败的留白）自愈，二次启动两者均为零工作。
       this._migrateTagsV2();
+      // 回填（2026-12-04 空条目修复）：存量 rich-text 条目缺可见文案（修复前「仅 HTML」入库的空条目）
+      // → 从 html 补齐；只补不删，提不出内容的条目原样保留（由用户手动删除）
+      this._backfillRichText();
       // 重建去重集合：恢复的条目不应在下次复制时被重复归档
       this._seenHashes = new Set();
       for (const item of this.history) {
@@ -1162,6 +1293,36 @@ class ClipboardMonitor {
       console.error(`[Monitor] 加载历史失败: ${(err as Error).message}`);
       return 0;
     }
+  }
+
+  /**
+   * 历史数据回填（2026-12-04 空条目修复，幂等）：rich-text 条目的 plainText 为空或纯空白
+   * （修复前「仅 HTML、无纯文本」入库时 plainText 恒为空串）→ 从 html 提取可见文案，
+   * 补齐 plainText/text/length/preview。只补不删：提不出文案的条目原样保留，不自动清洗；
+   * 有补算才一次性回写（与 _migrateLinks 同款，严禁逐条 save）。
+   * @returns {number} 补齐的条目数
+   */
+  _backfillRichText(): number {
+    let filled = 0;
+    for (const item of this.history) {
+      if (!item || item.type !== 'rich-text') continue;
+      const current = typeof item.plainText === 'string'
+        ? item.plainText
+        : (typeof item.text === 'string' ? item.text : '');
+      if (current.trim().length > 0) continue; // 已有可见文案
+      const derived = resolveRichText(current, item.html);
+      if (!derived) continue;
+      item.plainText = derived;
+      item.text = derived;
+      item.length = derived.length;
+      item.preview = derived.length > 80 ? derived.slice(0, 80) + '…' : derived;
+      filled++;
+    }
+    if (filled > 0 && this.storage && typeof this.storage.save === 'function') {
+      this.storage.save(this.history);
+      console.log(`[Monitor] 富文本空条目回填完成: ${filled} 条已补可见文案`);
+    }
+    return filled;
   }
 
   /**
