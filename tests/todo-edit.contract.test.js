@@ -299,6 +299,7 @@ describe('待办行内编辑·行为契约（真执行 main.ts）', () => {
       dueText: '明天下午3点',    // parseTodo 归一化（与转待办路径同口径）
       dueLabel: '明天 15:00',   // parseTodo 推导的展示标签
       dueAt: '<DUE_AT>',        // （2026-12-03）绝对到期时间，值由下方单独断言
+      notify: true,             // （2026-12-07 REQ-待办手动添加与到期提醒 F2）截止时间可解析且未手动改过 → 默认勾选保存
       priority: 'high',
       tags: ['snippet'],        // 原值保留
       completed: true,          // 编辑不改变 completed

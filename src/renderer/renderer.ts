@@ -42,6 +42,8 @@ interface ClipboardItem {
   /** 置顶标记（2026-11-11 FR3）：渲染层消费（分区/常显按钮） */
   pinned?: boolean;
   pinnedAt?: number;
+  /** 手动新建待办的宿主条目（2026-12-07）：仅待办视图可见，剪贴板列表与统计一律排除 */
+  origin?: 'manual';
   /** 展开状态持久化到 item 对象：列表重渲染传入同一引用，状态不丢 */
   _expanded?: boolean;
   /** 文件预览卡展开态（2026-11-30，会话内存同 _expanded 模式） */
@@ -56,6 +58,12 @@ interface ClipboardItem {
     completed: boolean;
     createdAt: number;
     sourceLine?: number;
+    /** 到时间通知（2026-12-07）：true=提醒 / false=不提醒 / 缺省=有数值 dueAt 即提醒 */
+    notify?: boolean;
+    /** 已提醒的生效时间点（去重键；仅主进程写） */
+    remindedFor?: number;
+    /** 稍后提醒时间 epoch ms（仅主进程写） */
+    snoozeUntil?: number;
   };
 }
 
@@ -406,8 +414,24 @@ const ItemBuilders: ItemBuildersMap = {
     previewEl.style.cursor = 'zoom-in';
     previewEl.addEventListener('click', (e: Event) => {
       e.stopPropagation();
-      (previewEl as HTMLElement & { _lightboxTimer?: number | null })._lightboxTimer = window.setTimeout(() => {
-        (previewEl as HTMLElement & { _lightboxTimer?: number | null })._lightboxTimer = null;
+      const link = previewEl as HTMLElement & { _lightboxTimer?: number | null; _lightboxOpenedAt?: number };
+      // 双击 = click×2 + dblclick（2026-12-10 双击粘贴弹出大图修复）：
+      // 第二次 click 若直接覆盖 _lightboxTimer，第一次的 timer 成孤儿——dblclick 只清得到
+      // 最后一个引用，250ms 后孤儿照样 openLightbox。设新 timer 前必须先清旧的。
+      if (link._lightboxTimer) { clearTimeout(link._lightboxTimer); link._lightboxTimer = null; }
+      // 第二击（detail>=2）不再排新 timer，交给 dblclick 清第一击的；
+      // 慢速双击（两击间隔 >250ms）时第一击 timer 已触发，这里补关刚打开的 lightbox。
+      const detail = (e as MouseEvent).detail;
+      if (detail >= 2) {
+        if (link._lightboxOpenedAt && Date.now() - link._lightboxOpenedAt < 800) {
+          const w0 = window as unknown as { closeLightbox?: () => void };
+          if (typeof w0.closeLightbox === 'function') w0.closeLightbox();
+        }
+        return;
+      }
+      link._lightboxTimer = window.setTimeout(() => {
+        link._lightboxTimer = null;
+        link._lightboxOpenedAt = Date.now();
         const w = window as unknown as { openLightbox?: (item: ClipboardItem) => void };
         if (typeof w.openLightbox === 'function') w.openLightbox(item);
       }, 250);
@@ -445,7 +469,13 @@ const ItemBuilders: ItemBuildersMap = {
         previewEl.title = '在 Explorer 中打开文件位置（第一个文件）';
         previewEl.addEventListener('click', (e: Event) => {
           e.stopPropagation();
-          (previewEl as HTMLElement & { _openFileTimer?: number | null })._openFileTimer = window.setTimeout(() => {
+          const link = previewEl as HTMLElement & { _openFileTimer?: number | null };
+          // 双击=click×2+dblclick：先清旧 timer，避免第二次 click 覆盖引用后
+          // 第一次的孤儿 timer 在 250ms 后弹 Explorer（与双击粘贴冲突，2026-12-10）。
+          if (link._openFileTimer) { clearTimeout(link._openFileTimer); link._openFileTimer = null; }
+          if ((e as MouseEvent).detail >= 2) return; // 第二击不排新 timer
+          link._openFileTimer = window.setTimeout(() => {
+            link._openFileTimer = null;
             window.clipboardAPI.openFileLocation(firstFilePath).catch(() => {});
           }, 250);
         });
@@ -471,7 +501,13 @@ const ItemBuilders: ItemBuildersMap = {
         previewEl.addEventListener('click', (e: Event) => {
           e.stopPropagation();
           // 延迟单击动作，给条目的双击粘贴留出识别时间。
-          (previewEl as HTMLElement & { _openFileTimer?: number | null })._openFileTimer = window.setTimeout(async () => {
+          const link = previewEl as HTMLElement & { _openFileTimer?: number | null };
+          // 双击=click×2+dblclick（2026-12-10）：设新 timer 前先清旧的，
+          // 否则第二次 click 覆盖引用→第一次的孤儿 timer 250ms 后弹 Explorer。
+          if (link._openFileTimer) { clearTimeout(link._openFileTimer); link._openFileTimer = null; }
+          if ((e as MouseEvent).detail >= 2) return; // 第二击不排新 timer
+          link._openFileTimer = window.setTimeout(async () => {
+            link._openFileTimer = null;
             const result = await window.clipboardAPI.openFileLocation(filePath);
             if (!result || !result.ok) console.warn(result && result.error ? result.error : '打开文件失败');
           }, 250);

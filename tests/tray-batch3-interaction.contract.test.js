@@ -7,10 +7,11 @@
  *       请勿因 blur 收起菜单（主进程侧 120 秒自动清除兜底）。
  *
  * 契约：
- * C   退出确认统一：段条退出键带 confirm 时不再「首次点变红、5 秒内再点才退出」，而是切到菜单层，
- *     把退出行换成就地确认条（主进程下发的完整告警 + 取消 / 确认退出）；确认后才回传
- *     (action, undefined, true) 并关窗。无 confirm 配置时直接回传 + 关窗（兼容精简载荷）。
- * C2  退出键预览滞留：移入退出键时清掉预览层并回弹到锁定层；没有预览层时不重绘。
+ * C   退出确认统一（2026-12-10 入口唯一化后）：退出唯一入口在菜单层退出行；带 confirm 时点退出行
+ *     换成就地确认条（主进程下发的完整告警 + 取消 / 确认退出），确认后才回传
+ *     (action, undefined, true) 并关窗；无 confirm 配置时直接回传 + 关窗（兼容精简载荷）。
+ *     段条退出键已移除（此前段条键 + 菜单层退出行两个入口并存）。
+ * C2  段条退出键预览滞留：该键已移除，改为守卫段条无退出键（入口唯一化）。
  * F   取色器期间不让菜单失焦收起：四个原生取色器输入点击发 hold-blur true；change / cancel /
  *     窗口 focus 发 false；点击 400ms 后窗口仍有焦点也发 false。夹具缺 DOM API 不抛错。
  *     收尾 F8（2026-12-02）收紧：400ms 复查可能早于系统对话框夺焦，增加「点击后是否发生过
@@ -276,27 +277,20 @@ function drillInto(h, payload, labels) {
   labels.forEach((l) => click(rowByLabel(h.api.view, l)));
 }
 
-describe('C 退出确认统一：段条退出键走菜单层退出行 的就地确认条', () => {
-  test('C-1 带 confirm：点退出键 → 切到菜单层、退出行换成确认条（完整告警）、不回传；确认后回传 (action, undefined, true) 并关窗', () => {
+describe('C 退出确认统一：菜单层退出行走就地确认条（唯一入口）', () => {
+  test('C-1 带 confirm：点退出行 → 换成确认条（完整告警）、不回传；确认后回传 (action, undefined, true) 并关窗', () => {
     const h = loadTray();
     init(h, exitPayload(true));
-    h.api.select('window', true); // 先离开菜单层，验证退出键会把视图带回菜单层
-    assert.strictEqual(rowByLabel(h.api.view, '显示/隐藏'), undefined, '起点：界面层');
-    const exitKey = segExit(h.els.seg);
-    assert.ok(exitKey, '段条末端应有退出键');
-
-    click(exitKey);
-    assert.strictEqual(actions(h.sent).length, 0, '点退出键不得直接回传 action');
-    assert.strictEqual(h.api.pinned(), 'menu', '应切到菜单层');
-    assert.ok(h.els.seg._classes.has('has-exit'));
-    assert.strictEqual(kidsOf(h.els.seg).find((b) => hasClass(b, 'active')).children[1].textContent, '菜单',
-      '段条 active 态同步到菜单段');
-    // 退出键自身不再有待确认态：文案、样式都不变
-    assert.strictEqual(hasClass(exitKey, 'confirm-armed'), false, '段条键不再变红');
-    assert.strictEqual(exitKey.children[1].textContent, '退出', '段条键文案不变（不再是「确认退出？」）');
+    // 2026-12-10 入口唯一化：段条无退出键，退出只在菜单层退出行
+    assert.strictEqual(segExit(h.els.seg), undefined, '段条不得有退出键');
+    assert.strictEqual(h.api.pinned(), 'menu', '起点：菜单层');
 
     const row = rowByLabel(h.api.view, '退出');
     assert.ok(row, '菜单层应有退出行');
+    click(row);
+
+    assert.strictEqual(actions(h.sent).length, 0, '点退出行不得直接回传 action');
+    assert.strictEqual(h.api.pinned(), 'menu', '不切层，确认就地进行');
     assert.strictEqual(hasClass(row, 'confirming'), true, '退出行应已换成确认条');
     const box = confirmBox(row);
     assert.strictEqual(box.children[0].textContent, EXIT_CONFIRM.title, '确认条标题来自主进程下发');
@@ -316,8 +310,8 @@ describe('C 退出确认统一：段条退出键走菜单层退出行 的就地�
   test('C-1b 确认条上点取消：恢复退出行、零 action、不关窗', () => {
     const h = loadTray();
     init(h, exitPayload(true));
-    h.api.select('window', true);
-    click(segExit(h.els.seg));
+    // 2026-12-10：直接点菜单层退出行展开确认条（不再经段条键切层）
+    click(rowByLabel(h.api.view, '退出'));
     click(confirmBox(rowByLabel(h.api.view, '退出')).children[2].children[0]); // 取消
     const row = rowByLabel(h.api.view, '退出');
     assert.strictEqual(hasClass(row, 'confirming'), false, '取消应收起确认条');
@@ -340,34 +334,34 @@ describe('C 退出确认统一：段条退出键走菜单层退出行 的就地�
     assert.strictEqual(hasClass(row, 'confirming'), false);
   });
 
-  test('C-2 无 confirm 配置（精简载荷）：点退出键直接回传 (action, undefined, true) 并关窗，不切层', () => {
+  test('C-2 无 confirm 配置（精简载荷）：点退出行直接回传 (action, undefined) 并关窗', () => {
     const h = loadTray();
     init(h, exitPayload(false));
-    h.api.select('window', true);
-    click(segExit(h.els.seg));
-    assert.deepStrictEqual(actions(h.sent), [['tray-menu:action', 'act_quit', undefined, true]], '直接回传');
-    assert.strictEqual(h.api.pinned(), 'window', '无确认时不切层');
+    click(rowByLabel(h.api.view, '退出'));
+    assert.deepStrictEqual(actions(h.sent), [['tray-menu:action', 'act_quit', undefined]], '直接回传（无确认令牌）');
     h.clock.advance(130);
     assert.strictEqual(closes(h.sent).length, 1, '关窗');
   });
 
-  test('C-S 静态：armed 状态（exitArmed / exitArmTimer / confirm-armed 样式）已删除，退出键 confirm 分支走 showRowConfirm', () => {
-    absent(/exitArmed|exitArmTimer/, '段条键的 armed 待确认态变量应删除');
+  test('C-S 静态：段条退出键已移除，armed 状态清零，退出行走 showRowConfirm', () => {
+    const code = HTML.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    absent(/exitArmed|exitArmTimer/, 'armed 待确认态变量应删除');
     absent(/tm-exit\.confirm-armed/, 'confirm-armed 样式应删除');
-    absent(/'确认退出？'/, '「确认退出？」旧文案（段条键待确认态的字符串字面量）应删除');
-    const block = HTML.match(/const exitNode = \(m\.tail \|\| \[\]\)\[0\];([\s\S]*?)seg\.classList\.add\('has-exit'\);/);
-    assert.ok(block, '退出键分支应存在');
-    assert.match(block[1], /if \(exitNode\.confirm\) \{[\s\S]*?select\('menu', true\);[\s\S]*?showRowConfirm\(exitRow/,
-      '带 confirm 时切菜单层并调用就地确认条');
-    assert.match(block[1], /ipcRenderer\.send\('tray-menu:action', exitNode\.action, undefined, true\)/,
-      '无 confirm 时维持直接回传 + 令牌');
+    absent(/'确认退出？'/, '「确认退出？」旧文案应删除');
+    assert.doesNotMatch(code, /const exitNode = \(m\.tail \|\| \[\]\)\[0\];/, '段条退出键分支应删除');
+    assert.doesNotMatch(code, /'tm-exit'/, '段条退出键构建应删除');
+    assert.match(code, /showRowConfirm\(row, n, Array\.prototype\.slice\.call\(row\.children\)\)/,
+      '退出行点击走就地确认条');
+    assert.match(code, /ipcRenderer\.send\('tray-menu:action', node\.action, checkedArg, true\)/,
+      '确认后带令牌回传');
   });
 });
 
-describe('C2 退出键预览滞留', () => {
-  test('C2-1 预览层上移入退出键：清预览并回弹到锁定层', () => {
+describe('C2 退出入口唯一化后的预览层语义', () => {
+  test('C2-1 段条无退出键：悬停导航段仍正常进预览，离开回弹锁定层', () => {
     const h = loadTray();
     init(h, exitPayload(true));
+    assert.strictEqual(segExit(h.els.seg), undefined, '段条不得再有退出键');
     assert.ok(rowByLabel(h.api.view, '显示/隐藏'), '起点：菜单层（锁定）');
     const win = segButtonByText(h.els.seg, '界面');
     win.dispatch('mouseenter');
@@ -375,21 +369,25 @@ describe('C2 退出键预览滞留', () => {
     assert.strictEqual(h.api.preview(), 'window', '悬停 300ms 进入预览层');
     assert.strictEqual(rowByLabel(h.api.view, '显示/隐藏'), undefined, '预览层已换成界面内容');
 
-    segExit(h.els.seg).dispatch('mouseenter');
-    assert.strictEqual(h.api.preview(), null, '移入退出键应清掉预览态');
+    // 段条 outro 仍由普通导航段的 mouseleave 回弹（退出键的清预览逻辑随键移除）
+    win.dispatch('mouseleave');
+    h.clock.advance(260);
+    assert.strictEqual(h.api.preview(), null, '离开导航段应清掉预览态');
     assert.strictEqual(h.api.pinned(), 'menu', '锁定层不变');
-    assert.ok(rowByLabel(h.api.view, '显示/隐藏'), '应回弹到锁定层，预览层不得滞留');
+    assert.ok(rowByLabel(h.api.view, '显示/隐藏'), '应回弹到锁定层');
   });
 
-  test('C2-2 没有预览层时移入退出键不重绘（菜单层的确认条原样保留）', () => {
+  test('C2-2 菜单层确认条不因段条悬停被重绘冲掉', () => {
     const h = loadTray();
     init(h, exitPayload(true));
     const row = rowByLabel(h.api.view, '退出');
     click(row); // 菜单层退出行进入确认态
     assert.strictEqual(hasClass(row, 'confirming'), true);
     const before = h.sent.length;
-    segExit(h.els.seg).dispatch('mouseenter');
-    assert.strictEqual(h.api.preview(), null);
+    // 段条无退出键，悬停其它导航段也不该把菜单层的确认条重绘掉
+    const menu = segButtonByText(h.els.seg, '菜单');
+    menu.dispatch('mouseenter');
+    h.clock.advance(300);
     assert.strictEqual(rowByLabel(h.api.view, '退出'), row, '未重绘：仍是同一个行节点');
     assert.strictEqual(hasClass(row, 'confirming'), true, '确认条不得被重绘冲掉');
     assert.strictEqual(h.sent.slice(before).some((c) => c[0] === 'tray-menu:resize'), false, '未重绘不发 resize');

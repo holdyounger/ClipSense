@@ -153,6 +153,12 @@ const clipboardAPI = {
     ipcRenderer.invoke('remove-item-todo', id) as Promise<IpcResult>,
   toggleTodoComplete: (id: string): Promise<IpcResult> =>
     ipcRenderer.invoke('toggle-todo-complete', id) as Promise<IpcResult>,
+  // ========== 待办手动新建 + 到期提醒（2026-12-07 REQ-待办手动添加与到期提醒） ==========
+  createTodo: (todo: unknown): Promise<IpcResult> =>
+    ipcRenderer.invoke('todo:create', todo) as Promise<IpcResult>,
+  // 提醒窗「查看」：主进程唤出面板后推送待办 id，渲染层切待办视图并高亮该行
+  onTodoFocus: (callback: (id: string) => void): void =>
+    subscribe<string>('todo:focus', callback),
   clearHistory: (): Promise<unknown> =>
     ipcRenderer.invoke('clear-history'),
   onHistoryUpdated: (callback: (history: PreloadHistoryItem[]) => void): void =>

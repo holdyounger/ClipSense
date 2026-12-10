@@ -523,6 +523,9 @@ function metaOf(listEl, title) {
   return meta ? meta.textContent : '';
 }
 
+// 2026-12-07 语义有意变更（REQ-待办手动添加与到期提醒 F2）：通知开启（notify !== false 且有数值 dueAt）
+// 的未完成待办在 meta ⏰ 前加「🔔 」；下方展示层用例的夹具均为带数值 dueAt 的未完成待办（存量无 notify
+// 字段按默认口径 = 提醒，spec D2/C1），故期望值统一加「🔔 」前缀。
 describe('展示层：真执行 main.ts（假 Date 注入）的到期边界', () => {
   test('午夜零点两侧：昨日 23:59:59.999 已过期；今日 00:00:00.000 显示「今天」不带过期；次日为「明天」', async () => {
     const midnight = T(2026, 12, 4);
@@ -535,9 +538,9 @@ describe('展示层：真执行 main.ts（假 Date 注入）的到期边界', ()
     const { document } = loadHarness(midnight, items);
     const listEl = await openTodo(document);
     assert.strictEqual(findAll(listEl, 'todo-row').length, 3);
-    assert.strictEqual(metaOf(listEl, '零点前一毫秒'), '⏰ 12月3日 15:00 · 已过期');
-    assert.strictEqual(metaOf(listEl, '恰为零点'), '⏰ 今天');
-    assert.strictEqual(metaOf(listEl, '次日零点'), '⏰ 明天');
+    assert.strictEqual(metaOf(listEl, '零点前一毫秒'), '🔔 ⏰ 12月3日 15:00 · 已过期');
+    assert.strictEqual(metaOf(listEl, '恰为零点'), '🔔 ⏰ 今天');
+    assert.strictEqual(metaOf(listEl, '次日零点'), '🔔 ⏰ 明天');
   });
 
   test('跨年：12-31 看次年 1-1 为「明天」、1-3 带年份；去年 12-31 的过期条目带年份', async () => {
@@ -549,9 +552,9 @@ describe('展示层：真执行 main.ts（假 Date 注入）的到期边界', ()
     ];
     const { document } = loadHarness(now, items);
     const listEl = await openTodo(document);
-    assert.strictEqual(metaOf(listEl, '元旦下午三点'), '⏰ 明天 15:00');
-    assert.strictEqual(metaOf(listEl, '一月三日'), '⏰ 2027年1月3日');
-    assert.strictEqual(metaOf(listEl, '去年除夕'), '⏰ 2025年12月31日 · 已过期');
+    assert.strictEqual(metaOf(listEl, '元旦下午三点'), '🔔 ⏰ 明天 15:00');
+    assert.strictEqual(metaOf(listEl, '一月三日'), '🔔 ⏰ 2027年1月3日');
+    assert.strictEqual(metaOf(listEl, '去年除夕'), '🔔 ⏰ 2025年12月31日 · 已过期');
   });
 
   test('时钟前拨/回拨：不重启，仅重绘（切视图）标签即随时间变化；陈旧 dueLabel 快照不被采信', async () => {
@@ -559,19 +562,19 @@ describe('展示层：真执行 main.ts（假 Date 注入）的到期边界', ()
     const items = [mkTodoItem('j', '动态到期', { dueText: '明天下午3点', dueLabel: '明天 15:00', dueAt: due }, T(2026, 12, 4, 9))];
     const { document, clock } = loadHarness(T(2026, 12, 4, 10), items);
     const listEl = await openTodo(document);
-    assert.strictEqual(metaOf(listEl, '动态到期'), '⏰ 明天 15:00');
+    assert.strictEqual(metaOf(listEl, '动态到期'), '🔔 ⏰ 明天 15:00');
     clock.now = T(2026, 12, 5, 10);
     document.getElementById('viewSwitch').dispatch('click'); // → 剪贴板
     document.getElementById('viewSwitch').dispatch('click'); // → 待办（重绘）
-    assert.strictEqual(metaOf(listEl, '动态到期'), '⏰ 今天 15:00', '时钟前拨一天：明天 → 今天');
+    assert.strictEqual(metaOf(listEl, '动态到期'), '🔔 ⏰ 今天 15:00', '时钟前拨一天：明天 → 今天');
     clock.now = T(2026, 12, 6, 10);
     document.getElementById('viewSwitch').dispatch('click');
     document.getElementById('viewSwitch').dispatch('click');
-    assert.strictEqual(metaOf(listEl, '动态到期'), '⏰ 12月5日 15:00 · 已过期');
+    assert.strictEqual(metaOf(listEl, '动态到期'), '🔔 ⏰ 12月5日 15:00 · 已过期');
     clock.now = T(2026, 12, 3, 10); // 系统时间回拨
     document.getElementById('viewSwitch').dispatch('click');
     document.getElementById('viewSwitch').dispatch('click');
-    assert.strictEqual(metaOf(listEl, '动态到期'), '⏰ 后天 15:00', '回拨后过期标记消失');
+    assert.strictEqual(metaOf(listEl, '动态到期'), '🔔 ⏰ 后天 15:00', '回拨后过期标记消失');
   });
 
   test('遗留条目跨年重算：无 dueAt、createdAt=2025-12-31 23:59 的「明天下午3点」在 2026-01-01 显示今天', async () => {
@@ -579,6 +582,7 @@ describe('展示层：真执行 main.ts（假 Date 注入）的到期边界', ()
     const items = [mkTodoItem('legacy', '跨年遗留', { dueText: '明天下午3点', dueLabel: '明天 15:00' }, created)];
     const { document } = loadHarness(T(2026, 1, 1, 10), items);
     const listEl = await openTodo(document);
+    // 该夹具无数值 dueAt（12-03 前存量）：主进程不提醒 → 不显示 🔔（🔔 规则要求 dueAt 为数值）
     assert.strictEqual(metaOf(listEl, '跨年遗留'), '⏰ 今天 15:00');
   });
 });

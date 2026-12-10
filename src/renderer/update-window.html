@@ -43,16 +43,16 @@
 
   .card {
     flex: 1; display: flex; flex-direction: column; align-items: center;
-    padding: 26px 32px 24px; text-align: center;
+    padding: 14px 26px 12px; text-align: center;
   }
-  .hero { font-size: 46px; line-height: 1; margin-bottom: 10px; }
-  .brand-title { font-size: 19px; font-weight: 700; margin: 0 0 4px; }
-  .version { font-size: 12px; color: var(--sub); margin: 0 0 18px; }
+  .hero { font-size: 34px; line-height: 1; margin-bottom: 6px; }
+  .brand-title { font-size: 17px; font-weight: 700; margin: 0 0 2px; }
+  .version { font-size: 11px; color: var(--sub); margin: 0 0 10px; }
 
   .status-box {
-    width: 100%; min-height: 118px; border: 1px solid var(--line);
-    border-radius: 12px; background: #fff; padding: 16px 18px;
-    display: flex; flex-direction: column; justify-content: center; gap: 8px;
+    width: 100%; min-height: 92px; border: 1px solid var(--line);
+    border-radius: 12px; background: #fff; padding: 11px 14px;
+    display: flex; flex-direction: column; justify-content: center; gap: 6px;
   }
   .status-line { font-size: 14px; font-weight: 600; line-height: 1.5; }
   .status-line.ok { color: var(--ok); }
@@ -68,6 +68,9 @@
   @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 
   .progress-wrap { width: 100%; margin-top: 4px; }
+  /* 进度条仅在 downloading 态由 showProgress(true) 移除 hidden；默认必须隐藏。
+     2026-12-02 修复：此前只给 .btn/.warn-note 定义了 .hidden，漏了此处导致默认可见。 */
+  .progress-wrap.hidden { display: none; }
   .progress-track {
     width: 100%; height: 10px; border-radius: 6px; overflow: hidden;
     background: rgba(0,0,0,.07);
@@ -101,7 +104,9 @@
     font-size: 11px; line-height: 1.5; text-align: left;
   }
   .warn-note.hidden { display: none; }
-  .foot { margin-top: auto; padding-top: 14px; font-size: 10px; color: #a0a0a5; }
+  /* 2026-12-02 二轮收紧：去掉 margin-top:auto（曾把页脚顶到窗底，按钮下方空出 ~90px）。
+     改为 margin-top:12px 紧跟按钮，常态内容底 315.5px / 下载态 330.6px，适配 320×360。 */
+  .foot { margin-top: 12px; font-size: 10px; color: #a0a0a5; }
 </style>
 </head>
 <body>
@@ -203,7 +208,14 @@
     }
   }
 
-  function closeWindow() { ipcRenderer.send('update:close'); }
+  function closeWindow() {
+    resizeForWarning(false);
+    ipcRenderer.send('update:close');
+  }
+
+  // 撤销警告占高时请主进程 setBounds 增高窗口（320×360 → 392），
+  // 状态复位/关窗时复原（2026-12-02 二轮收紧，替代 demo 的 DOM 改高）。
+  function resizeForWarning(on) { ipcRenderer.send('update:resize', on); }
 
   // 下载进度：主进程按 event.sender 推来，仅本窗口接收
   ipcRenderer.on('update-download-progress', (_e, p) => {
@@ -215,6 +227,7 @@
     showSpinner(true);
     showProgress(false);
     el.warnNote.classList.add('hidden');
+    resizeForWarning(false);   // 从 ready 重试时把临时增高的窗口复原
     setStatus('正在检查更新…', '正在连接 GitHub Releases');
     setButtons(null, null, '关闭', closeWindow);
     try {
@@ -275,13 +288,14 @@
       state = 'ready';
       showProgress(false);
       setProgress({ receivedBytes: 0, totalBytes: 0, percent: 0 });
-      setStatus('v' + pending.latestVersion + ' 已下载完成', '安装将关闭 ClipSense，并由安装程序替换为新版本后自动重启', 'ok');
+      setStatus('v' + pending.latestVersion + ' 已下载完成', '接下来会打开安装向导，是否安装及何时启动均由你决定', 'ok');
       // 撤销窗口警告由主进程在开窗时下发
       if (window.__undoWarning) {
         el.warnNote.textContent = window.__undoWarning;
         el.warnNote.classList.remove('hidden');
+        resizeForWarning(true);   // 警告占高，主进程 setBounds 增高到 392px 防溢出
       }
-      setButtons('安装并重启', doInstall, '稍后再说', closeWindow);
+      setButtons('打开安装向导', doInstall, '稍后再说', closeWindow);
     } catch (err) {
       state = 'error';
       showProgress(false);
@@ -292,7 +306,7 @@
 
   function doInstall() {
     if (!downloadPath) return;
-    if (!window.confirm('确定现在安装并重启 ClipSense 吗？\n安装期间应用会关闭。')) return;
+    if (!window.confirm('确定现在打开安装向导吗？\n安装期间应用会关闭，是否安装由你在向导中决定。')) return;
     el.primary.disabled = true;
     setStatus('正在启动安装程序…', '应用即将关闭', '');
     ipcRenderer.invoke('update-install', downloadPath).then((r) => {

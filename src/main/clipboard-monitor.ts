@@ -18,6 +18,8 @@
  */
 
 import { applyPinToggle, trimWithPinned, PIN_LIMIT } from './pin-utils';
+// 待办生效时间口径（2026-12-07 待办到期提醒）：纯函数、零 electron 依赖，保存归一化与提醒扫描共用同一口径
+import { effectiveReminderAt, SNOOZE_MS } from './todo-reminder';
 
 const { clipboard, nativeImage } = require('electron') as {
   clipboard: ElectronClipboardApi;
@@ -88,7 +90,18 @@ interface MonitorHistoryItem {
     completed: boolean;
     createdAt: number;
     sourceLine?: number;
+    /** 到时间通知（2026-12-07 待办到期提醒）：true 提醒 / false 不提醒 / 缺省 = 有数值 dueAt 即提醒（存量兼容） */
+    notify?: boolean;
+    /** 已提醒的生效时间点（2026-12-07）：去重键，每个生效时间点只提醒一次；仅主进程写 */
+    remindedFor?: number;
+    /** 稍后提醒时间 epoch ms（2026-12-07）：≥ dueAt 时取代 dueAt 成为生效时间；仅主进程写 */
+    snoozeUntil?: number;
   };
+  /**
+   * 条目来源（2026-12-07 待办手动添加）：'manual' = 手动新建待办的宿主条目，仅待办视图可见。
+   * 随加密主 JSON 落盘；不进内容去重集合、不参与启动迁移，清空历史与 LRU 裁剪均保留（spec §3-1 / §3-2）。
+   */
+  origin?: 'manual';
   count?: number;
   text?: string;
   preview?: string;
@@ -120,6 +133,16 @@ interface MonitorHistoryItem {
 
 /** 标签来源项（2026-12-02 标签适配 P0） */
 type TagMetaEntry = { source: 'rule' | 'semantic'; score?: number };
+
+/**
+ * 是否手动待办宿主条目（2026-12-07 待办手动添加，origin:'manual'）。
+ * 这类条目的 text 是待办标题而非剪贴板内容：不参与内容去重与启动迁移，清空历史时保留。
+ * @param item 历史条目（容忍 null / undefined 脏数据）
+ * @return 是手动待办宿主条目返回 true
+ */
+function isManualItem(item: MonitorHistoryItem | null | undefined): boolean {
+  return !!item && item.origin === 'manual';
+}
 
 /** 规则识别产出的 tags → 来源元数据（全部 rule）；无命中/异常返回 undefined */
 function makeRuleTagMeta(tags: unknown): Record<string, TagMetaEntry> | undefined {
@@ -684,6 +707,9 @@ class ClipboardMonitor {
    * @returns {string|undefined} 可哈希的内容源；无法哈希返回 undefined
    */
   _hashSourceOfItem(item: MonitorHistoryItem): string | undefined {
+    // 手动待办宿主条目不参与内容去重（2026-12-07）：其 text 是待办标题，进去重集合会让
+    // 「与待办标题相同的文本」复制后不入库 / 误 bump 待办条目（spec §3-2）
+    if (isManualItem(item)) return undefined;
     switch (item.type) {
       case 'image': return item.dataUrl;
       case 'file': return item.uriList;
@@ -1005,6 +1031,7 @@ class ClipboardMonitor {
   /**
    * 写入待办（2026-12-01 剪贴板转 Todo D2）：仅收 id + 纯数据对象，不收路径。
    * 沿用 togglePin 的 find + mutate + _persist 模式；重复调用覆盖既有 todo。
+   * remindedFor / snoozeUntil 两个「仅主进程写」字段不信任载荷：以库内值为准（见 _inheritMainOnlyTodoFields）。
    */
   setItemTodo(id: string, todo: MonitorHistoryItem['todo']): { ok: boolean; error?: string } {
     const item = this.history.find(h => h.id === id);
@@ -1012,7 +1039,11 @@ class ClipboardMonitor {
     if (!todo || typeof todo !== 'object' || typeof todo.title !== 'string') {
       return { ok: false, error: '待办数据非法' };
     }
+    // 「仅主进程写」字段以库内值为准（2026-12-07 评审 R-02）：面板副本可能陈旧
+    this._inheritMainOnlyTodoFields(item, todo);
     item.todo = todo;
+    // 保存归一化（2026-12-07 待办到期提醒）：非法字段剔除 + 保存即过期标记（spec §5.5）
+    this._normalizeTodoOnSave(todo, Date.now());
     this._persist();
     return { ok: true };
   }
@@ -1032,8 +1063,159 @@ class ClipboardMonitor {
     if (!item) return { ok: false, error: '未找到该条目' };
     if (!item.todo) return { ok: false, error: '该条目不是待办' };
     item.todo.completed = !item.todo.completed;
+    // 取消完成（2026-12-07 待办到期提醒）：生效时间点已过 → 直接置已提醒，不补发提醒窗
+    if (!item.todo.completed) {
+      const effectiveAt = effectiveReminderAt(item.todo);
+      if (effectiveAt !== null && effectiveAt <= Date.now()) item.todo.remindedFor = effectiveAt;
+    }
     this._persist();
     return { ok: true, completed: item.todo.completed };
+  }
+
+  /**
+   * 手动新建待办（2026-12-07 待办手动添加，决策 D3）：构造一条 origin:'manual' 的宿主条目并置顶入库。
+   * 复用加密主 JSON 持久化（零新存储设施）；不做链接识别、不算标签（tags 恒为空数组），
+   * 不进内容去重集合（_hashSourceOfItem 对 manual 返回 undefined）。
+   * 保存归一化与 setItemTodo 同口径（已过期待办直接置 remindedFor，不弹窗）。
+   * @param todo 待办纯数据（title 须为非空白字符串）；入库的是副本，调用方后续改动不影响条目
+   * @param now 入库时间戳 epoch ms（缺省 Date.now()；测试可注入）
+   * @return 新建的历史条目；待办数据非法返回 null
+   */
+  createTodoItem(todo: MonitorHistoryItem['todo'], now: number = Date.now()): MonitorHistoryItem | null {
+    if (!todo || typeof todo !== 'object' || typeof todo.title !== 'string' || !todo.title.trim()) return null;
+    const data: NonNullable<MonitorHistoryItem['todo']> = { ...todo };
+    // 全新条目库内无旧值：「仅主进程写」的两个字段一律不带（评审 R-02 同口径）
+    delete data.remindedFor;
+    delete data.snoozeUntil;
+    this._normalizeTodoOnSave(data, now);
+    const item: MonitorHistoryItem = {
+      // id 规则同 _buildItem：<毫秒时间戳>-<随机串>
+      id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+      timestamp: now,
+      count: 1,
+      type: 'text',
+      text: data.title,
+      preview: data.title.length > 80 ? data.title.slice(0, 80) + '…' : data.title,
+      length: data.title.length,
+      tags: [],
+      origin: 'manual',
+      todo: data,
+    };
+    this.history.unshift(item);
+    if (this.history.length > this.maxHistory) {
+      // 与 tick 写入路径同口径：置顶条目与待办条目受 trimWithPinned 保护
+      this.history = trimWithPinned(this.history, this.maxHistory);
+    }
+    this._persist();
+    return item;
+  }
+
+  /**
+   * 待办保存归一化（2026-12-07 待办到期提醒，spec §5.5；setItemTodo 与 createTodoItem 共用）：
+   *   - notify 存在但非布尔 → 剔除；remindedFor 存在但非有限数 → 剔除；
+   *   - snoozeUntil 存在但不是「> now 的有限数」→ 清除（过期 snooze 不残留）；
+   *   - 保存即过期：生效时间 ≤ now 且 remindedFor ≠ 生效时间 → 置 remindedFor = 生效时间
+   *     （新建 / 编辑已过期待办不弹窗，spec §3-4）。
+   * 就地修改传入的 todo 对象；生效时间口径见 todo-reminder.effectiveReminderAt。
+   * @param todo 即将挂到条目上的待办数据
+   * @param now 保存时刻 epoch ms
+   * @return {void}
+   */
+  _normalizeTodoOnSave(todo: NonNullable<MonitorHistoryItem['todo']>, now: number): void {
+    if ('notify' in todo && typeof todo.notify !== 'boolean') delete todo.notify;
+    if ('snoozeUntil' in todo
+      && !(typeof todo.snoozeUntil === 'number' && Number.isFinite(todo.snoozeUntil) && todo.snoozeUntil > now)) {
+      delete todo.snoozeUntil;
+    }
+    if ('remindedFor' in todo
+      && !(typeof todo.remindedFor === 'number' && Number.isFinite(todo.remindedFor))) {
+      delete todo.remindedFor;
+    }
+    const effectiveAt = effectiveReminderAt(todo);
+    if (effectiveAt !== null && effectiveAt <= now && todo.remindedFor !== effectiveAt) {
+      todo.remindedFor = effectiveAt;
+    }
+  }
+
+  /**
+   * 待办「仅主进程写」字段的继承规则（2026-12-07 评审 R-02）：
+   *   - 条目已有 todo：remindedFor / snoozeUntil 一律沿用库内值，载荷带来的同名值忽略——
+   *     面板副本可能陈旧（提醒窗「稍后」后不推送面板），照单全收会把 snoozeUntil 抹掉、稍后提醒静默取消；
+   *     载荷 dueAt 与库内 dueAt 不同（含一边缺失）= 改期 → snoozeUntil 清除（spec B2）；
+   *   - 条目原本没有 todo（首次转待办 / 撤销转换后再转）：两个字段都不带（载荷里的也剥掉）。
+   * 就地修改载荷对象；随后仍由 _normalizeTodoOnSave 做保存归一化。
+   * @param item 目标条目
+   * @param todo 即将写入的待办载荷
+   * @return {void}
+   */
+  _inheritMainOnlyTodoFields(item: MonitorHistoryItem, todo: NonNullable<MonitorHistoryItem['todo']>): void {
+    const prev = item.todo;
+    delete todo.remindedFor;
+    delete todo.snoozeUntil;
+    if (!prev) return;
+    if (typeof prev.remindedFor === 'number') todo.remindedFor = prev.remindedFor;
+    const dueKey = (value: number | undefined): number | null =>
+      (typeof value === 'number' && Number.isFinite(value) ? value : null);
+    // 未改期才继承 snooze；库内脏值原样交给归一化清除
+    if (dueKey(todo.dueAt) === dueKey(prev.dueAt) && typeof prev.snoozeUntil === 'number') {
+      todo.snoozeUntil = prev.snoozeUntil;
+    }
+  }
+
+  /**
+   * 标记待办已提醒（2026-12-07 待办到期提醒）：remindedFor 记生效时间点（去重键）。
+   * 提醒链路「先写标记、后展示」，杜绝同一时间点重复弹窗与重启重弹（spec C3）。
+   * @param id 条目 id
+   * @param at 已提醒的生效时间点 epoch ms
+   * @return {{ok: boolean, error?: string}}
+   */
+  markTodoReminded(id: string, at: number): { ok: boolean; error?: string } {
+    const item = this.history.find(h => h.id === id);
+    if (!item) return { ok: false, error: '未找到该条目' };
+    if (!item.todo) return { ok: false, error: '该条目不是待办' };
+    if (typeof at !== 'number' || !Number.isFinite(at)) return { ok: false, error: '提醒时间点非法' };
+    item.todo.remindedFor = at;
+    this._persist();
+    return { ok: true };
+  }
+
+  /**
+   * 待办「稍后提醒」（2026-12-07，spec C8）：写 snoozeUntil = now + ms。
+   * 之后生效时间取 snoozeUntil（≥ dueAt），与旧 remindedFor 不等 → 到点再提醒一次；
+   * 触发后生效时间仍是 snoozeUntil，原到期时间点不会再弹（spec §3-3）。
+   * @param id 条目 id
+   * @param now 当前时刻 epoch ms
+   * @param ms 稍后时长（缺省 10 分钟，SNOOZE_MS）
+   * @return {{ok: boolean, error?: string}}
+   */
+  snoozeTodo(id: string, now: number, ms: number = SNOOZE_MS): { ok: boolean; error?: string } {
+    const item = this.history.find(h => h.id === id);
+    if (!item) return { ok: false, error: '未找到该条目' };
+    if (!item.todo) return { ok: false, error: '该条目不是待办' };
+    const until = now + ms;
+    // 时长必须是正的有限数，且折算出的时间点严格晚于 now（否则不构成「稍后」）
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0 || !Number.isFinite(until) || until <= now) {
+      return { ok: false, error: '稍后时长非法' };
+    }
+    item.todo.snoozeUntil = until;
+    this._persist();
+    return { ok: true };
+  }
+
+  /**
+   * 待办置已完成（2026-12-07，spec C7 提醒窗「完成」）：已完成时幂等（不重复落盘）。
+   * 与 toggleTodoComplete 的区别：只朝「完成」单向写，重复调用不会翻转回未完成。
+   * @param id 条目 id
+   * @return {{ok: boolean, error?: string}}
+   */
+  completeTodo(id: string): { ok: boolean; error?: string } {
+    const item = this.history.find(h => h.id === id);
+    if (!item) return { ok: false, error: '未找到该条目' };
+    if (!item.todo) return { ok: false, error: '该条目不是待办' };
+    if (item.todo.completed) return { ok: true };
+    item.todo.completed = true;
+    this._persist();
+    return { ok: true };
   }
 
   copyItemPath(id: string): { ok: boolean; error?: string } {
@@ -1132,20 +1314,23 @@ class ClipboardMonitor {
   }
 
   /**
-   * 清空
+   * 清空剪贴板历史
+   * 手动待办宿主条目（origin:'manual'）不受清空影响（2026-12-07 待办手动添加，spec §3-1 / §4）：
+   * 留在 history、不进撤销快照；剪贴板转待办条目维持既有语义（随历史清空、60s 可撤销）。
+   * canUndoClear 语义不变——只看快照是否非空。
    */
   clear(): void {
-    const previous = this.history.slice();
-    if (!previous.length) {
-      this.history = [];
+    const kept = this.history.filter((item) => isManualItem(item));
+    const cleared = this.history.filter((item) => !isManualItem(item));
+    this.history = kept;
+    if (!cleared.length) {
       this._seenHashes.clear();
       this._persist();
       return;
     }
     // 延迟删除：旧数据留在快照里，磁盘在 finalize 前仍写「当前 + 快照」，
     // 因此误点清空后有 60s 窗口可从托盘撤销，重启前退出会 finalize 落实清空。
-    this._clearedSnapshot = previous;
-    this.history = [];
+    this._clearedSnapshot = cleared;
     this._seenHashes.clear();
     if (this._clearFinalizeTimer) clearTimeout(this._clearFinalizeTimer);
     this._clearFinalizeTimer = setTimeout(() => this.finalizeClear(), this._clearUndoMs);
@@ -1336,6 +1521,7 @@ class ClipboardMonitor {
       const { extractLinks } = require('../common/link-utils');
       for (const item of this.history) {
         if (!item || item.type !== 'text' || !item.text) continue;
+        if (isManualItem(item)) continue; // 手动待办不做链接识别（2026-12-07）
         if (item.links !== undefined) continue; // 已有（含显式 null）不重复算
         const links = extractLinks(item.text);
         if (links) {
@@ -1367,6 +1553,7 @@ class ClipboardMonitor {
       const { computeTags } = require('../common/tag-utils');
       for (const item of this.history) {
         if (!item || item.type !== 'text' || typeof item.text !== 'string') continue;
+        if (isManualItem(item)) continue; // 手动待办不打标签（2026-12-07）
         if (item.tags !== undefined) continue; // 幂等：null/数组均视为已处理
         try {
           item.tags = computeTags(item.text, { links: item.links });
@@ -1414,6 +1601,7 @@ class ClipboardMonitor {
       const { computeTags } = require('../common/tag-utils');
       for (const item of this.history) {
         if (!item || item.type !== 'text' || typeof item.text !== 'string') continue;
+        if (isManualItem(item)) continue; // 手动待办不参与 v2 重算（2026-12-07）
         try {
           item.tags = computeTags(item.text, { links: item.links });
           migrated++;

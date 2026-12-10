@@ -61,7 +61,18 @@ interface StorageItem {
     completed: boolean;
     createdAt: number;
     sourceLine?: number;
+    /** 到时间通知（2026-12-07 待办到期提醒）：true 提醒 / false 不提醒 / 缺省 = 有数值 dueAt 即提醒（存量兼容） */
+    notify?: boolean;
+    /** 已提醒的生效时间点（2026-12-07）：去重键，每个生效时间点只提醒一次；仅主进程写 */
+    remindedFor?: number;
+    /** 稍后提醒时间 epoch ms（2026-12-07）：≥ dueAt 时取代 dueAt 成为生效时间；仅主进程写 */
+    snoozeUntil?: number;
   };
+  /**
+   * 条目来源（2026-12-07 待办手动添加）：'manual' = 手动新建待办的宿主条目，仅待办视图可见。
+   * 随加密主 JSON 落盘；不进内容去重集合、不参与启动迁移，清空历史与 LRU 裁剪均保留（spec §3-1 / §3-2）。
+   */
+  origin?: 'manual';
   /** 展开状态持久化到 item 对象：列表重渲染传入同一引用，状态不丢 */
   _expanded?: boolean;
 }

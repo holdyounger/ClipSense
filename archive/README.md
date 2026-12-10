@@ -19,6 +19,10 @@
 
 | 需求目录 | 需求文档 | 原始 demo |
 | --- | ---: | ---: |
+| `待办手动添加与到期提醒-2026-12-07` | 4（`spec-` / `plan-` / `测试报告-` / `评审-待办手动添加与到期提醒-2026-12-07.md`：待办视图手动新建 + 「到时间通知」勾选 + ClipSense 自绘提醒窗；评审无 S1，S2×2 / S3×4 已全部修复；D1 通知形态 / D2 勾选默认值待小M 审核） | 1（`todo-add-form-preview.html` 待办视图静态预览 V1，引用真实 main.css；提醒窗预览为 `src/renderer/todo-notify.html#demo`） |
+| `托盘菜单id路由与i18n-2026-12-02` | 4（spec / plan 各两份：第一步「路由改按稳定 id」+ 第二步「i18n」；均待审草案，第二步依赖第一步） | — |
+| `本地语义底座-2026-12-02` | 1（`技术选型-本地语义底座-2026-12-02.md`：BGE-small-zh INT8 选型理由、候选对比、落地形态与升级路径） | — |
+| `检查更新窗口-2026-12-01` | 1（`交互调整说明-检查更新窗口-2026-12-02.md`：12-02 三处优化的决策与审核点，含 CDP 实测留白根因） | 1（`update-window-upgrade-demo.html` 可交互升级演示：三档尺寸对比 420×500/360×420/320×360 / 进度条时机 / DevTools 开关） |
 | `剪贴板转Todo-2026-12-01` | 3 | 5（`clipboard-to-todo-demo.html` V1 原始双栏版、`clipboard-to-todo-demo-v2.html` V2.2 现行评审版、`view-switch-options-demo.html` 分段切换 A/B/C/D 对比、`view-switch-pill-demo.html` 单按钮胶囊 A/B 对比、`view-switch-pill-slide-demo.html` 胶囊状态点 + 左右滑动扩展版） |
 | `面板头部空间优化-2026-12-01` | 1 | 1（`panel-header-compact-demo.html` A 现状 / B 紧凑推荐 / C 激进极简三方案对比） |
 | `搜索回归Header-2026-12-01` | 1 | 1（`panel-header-search-in-header-demo.html` A 基线 / B1 / B2 / B3 四形态对比；已拍板维持 A） |

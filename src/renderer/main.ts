@@ -31,6 +31,12 @@ interface MainTodoData {
   completed: boolean;
   createdAt: number;
   sourceLine?: number;
+  /** 到时间通知（2026-12-07）：true=提醒 / false=不提醒 / 缺省=有数值 dueAt 即提醒（存量兼容） */
+  notify?: boolean;
+  /** 已提醒的生效时间点（去重键；仅主进程写，2026-12-07） */
+  remindedFor?: number;
+  /** 稍后提醒时间 epoch ms（仅主进程写，2026-12-07） */
+  snoozeUntil?: number;
 }
 
 /** todo-utils 暴露的解析 API（脚本全局 window.__clipSenseTodoUtils） */
@@ -103,6 +109,10 @@ interface Window {
     openPath: (path: string) => Promise<{ ok?: boolean; error?: string }>;
     simulateInput: (id: string) => Promise<{ ok?: boolean; error?: string }>;
     removeItem: (id: string) => Promise<unknown>;
+    /** 手动新建待办（2026-12-07）：主进程建 origin:'manual' 宿主条目并置顶，成功后 pushHistory；返回新条目 id 供高亮 */
+    createTodo: (todo: MainTodoData) => Promise<{ ok?: boolean; id?: string; error?: string }>;
+    /** 提醒窗「查看」（2026-12-07）：主进程 todo:focus 推送 → 渲染层切待办视图并高亮该行 */
+    onTodoFocus: (cb: (id: string) => void) => void;
     /** 剪贴板转 Todo（2026-12-01 D2） */
     setItemTodo: (id: string, todo: MainTodoData) => Promise<{ ok?: boolean; error?: string }>;
     removeItemTodo: (id: string) => Promise<{ ok?: boolean; error?: string }>;
@@ -292,6 +302,9 @@ const confirmTitleInput = document.getElementById('todoTitleInput') as HTMLInput
 const confirmDueRow = document.getElementById('todoDueRow') as HTMLElement;
 const confirmDueChip = document.getElementById('todoDueChip') as HTMLElement;
 const confirmDueClear = document.getElementById('todoDueClear') as HTMLElement;
+// 到时间通知（2026-12-07 spec B3）：确认卡片勾选框（#todoDueRow 内，随行显隐）
+const confirmNotifyPick = document.getElementById('todoNotifyPick') as HTMLElement;
+const confirmNotifyCheck = document.getElementById('todoNotifyCheck') as HTMLInputElement;
 const confirmMultiRow = document.getElementById('todoMultiRow') as HTMLElement;
 const confirmMultiText = document.getElementById('todoMultiText') as HTMLElement;
 const confirmLinePicks = document.getElementById('todoLinePicks') as HTMLElement;
@@ -304,6 +317,8 @@ let confirmCtx: TodoConfirmCtx | null = null;
 let confirmOpen = false; // 显式开合状态（不依赖 DOM stub 的 hidden 属性）
 let highlightTodoId: string | null = null; // 确认后从 toast 跳转 tab 时高亮
 let editingTodoId: string | null = null; // 行内编辑中的待办 id（2026-12-02 待办支持编辑）
+let creatingTodo = false; // 新建表单展开态（2026-12-07 手动新建）：入口行下方渲染 .todo-row.creating
+let createTodoSaving = false; // 手动新建请求在途（2026-12-07）：防 Enter 连击重复落库
 
 function getTodoUtils(): TodoUtilsApi | null {
   const api = (window as unknown as { __clipSenseTodoUtils?: Partial<TodoUtilsApi> }).__clipSenseTodoUtils;
@@ -397,7 +412,7 @@ function switchPanel(panel: ViewId, dir: 1 | -1 = 1): void {
   void oldPanel; // 保留旧视图索引语义，便于后续扩展动画方向
 }
 
-/** 渲染待办视图到同一 #list：分未完成 / 已完成两组，复用条目数据 */
+/** 渲染待办视图到同一 #list：入口行 +（新建行）+ 分未完成 / 已完成两组，复用条目数据 */
 function renderTodoList(): void {
   const todos = fullHistory.filter(i => i.todo);
   const pending = todos.filter(i => !i.todo!.completed);
@@ -409,12 +424,21 @@ function renderTodoList(): void {
 
   // 编辑态输入保留（2026-12-02）：重绘前读当前编辑表单实时输入作预填，推送重绘不丢输入；条目已删除则退出编辑态
   const editDraft = readTodoEditDraft(todos);
+  // 新建态草稿保留（2026-12-07 spec A7）：与编辑态同构，推送重绘不丢输入
+  const createDraft = readTodoCreateDraft();
+
+  listEl.innerHTML = '';
+  // 「＋ 新建待办」入口行（2026-12-07 spec A1）：列表首行常驻（空列表也在），点击开合新建表单
+  listEl.appendChild(buildTodoAddBar());
+  if (creatingTodo) listEl.appendChild(buildTodoCreateRow(createDraft));
 
   if (!todos.length) {
-    listEl.innerHTML = '<div class="empty">还没有待办 · 在剪贴板条目上点「✦ 转待办」开始</div>';
-    return;
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = '还没有待办 · 点「＋ 新建待办」，或在剪贴板条目上点「✦ 转待办」';
+    listEl.appendChild(empty);
+    return; // 空列表分支不重置高亮（与改造前行为一致）
   }
-  listEl.innerHTML = '';
   const build = (item: MainHistoryItem): HTMLElement => {
     const el = document.createElement('div');
     el.className = 'todo-row' + (item.todo!.completed ? ' done' : '') + (highlightTodoId === item.id ? ' highlight' : '');
@@ -440,7 +464,10 @@ function renderTodoList(): void {
     const dueLabelText = todoUtils && typeof todoUtils.formatTodoDueLabel === 'function'
       ? todoUtils.formatTodoDueLabel(item.todo!)
       : (item.todo!.dueLabel || '');
-    if (dueLabelText) bits.push('⏰ ' + dueLabelText);
+    // 到时间通知（2026-12-07 spec B4）：通知开启（notify !== false 且有数值 dueAt）的未完成待办在 ⏰ 前加 🔔
+    const notifyOn = !item.todo!.completed && item.todo!.notify !== false
+      && typeof (item.todo! as MainTodoData).dueAt === 'number';
+    if (dueLabelText) bits.push((notifyOn ? '🔔 ' : '') + '⏰ ' + dueLabelText);
     if (item.todo!.priority !== 'medium') bits.push('! ' + item.todo!.priority);
     meta.textContent = bits.join(' · ');
     body.appendChild(title);
@@ -451,16 +478,30 @@ function renderTodoList(): void {
     edit.textContent = '编辑';
     edit.title = '编辑待办内容';
     edit.addEventListener('click', (e) => { e.stopPropagation(); editingTodoId = item.id; renderTodoList(); });
-    const undo = document.createElement('button');
-    undo.className = 'todo-row-undo';
-    undo.type = 'button';
-    undo.textContent = '撤销转换';
-    undo.title = '移除待办，恢复为普通剪贴板条目';
-    undo.addEventListener('click', (e) => { e.stopPropagation(); void onUndoConvert(item); });
+    // 手动待办（2026-12-07 spec A6）：本就不是剪贴板条目转来的，无「撤销转换」语义，改为「删除」
+    // 尾部按钮统一在 check / body / edit 之后挂载（行内顺序 = 勾选、正文、编辑、尾部按钮）
+    let tail: HTMLButtonElement;
+    if (item.origin === 'manual') {
+      const del = document.createElement('button') as HTMLButtonElement;
+      del.className = 'todo-row-undo todo-row-delete';
+      del.type = 'button';
+      del.textContent = '删除';
+      del.title = '删除这条待办';
+      del.addEventListener('click', (e) => { e.stopPropagation(); void onDeleteManualTodo(item); });
+      tail = del;
+    } else {
+      const undo = document.createElement('button') as HTMLButtonElement;
+      undo.className = 'todo-row-undo';
+      undo.type = 'button';
+      undo.textContent = '撤销转换';
+      undo.title = '移除待办，恢复为普通剪贴板条目';
+      undo.addEventListener('click', (e) => { e.stopPropagation(); void onUndoConvert(item); });
+      tail = undo;
+    }
     el.appendChild(check);
     el.appendChild(body);
     el.appendChild(edit);
-    el.appendChild(undo);
+    el.appendChild(tail);
     return el;
   };
   if (pending.length) {
@@ -480,52 +521,122 @@ function renderTodoList(): void {
   highlightTodoId = null;
 }
 
+/** 待办表单重绘草稿（2026-12-02 编辑态 / 2026-12-07 新建态共用）：实时输入 > 保存值/默认值 */
+interface TodoFormDraft {
+  title: string;
+  dueText: string;
+  priority: MainTodoData['priority'];
+  /** 到时间通知（2026-12-07）：布尔 = 用户已手动改过（以它为准）；undefined = 未改过（重建后按默认规则联动） */
+  notify?: boolean;
+}
+
+/** 读取某个表单行（.editing / .creating）内的实时输入（2026-12-07 自 readTodoEditDraft 抽出，编辑行与新建行共用）。
+ *  通知勾选仅在用户手动改过（input.dataset.touched）时进入草稿——未改过保持 undefined，
+ *  重建后仍按「截止时间可解析即默认勾选」的默认规则联动。 */
+function readTodoFormInputs(
+  row: HTMLElement,
+  fallback: { title: string; dueText: string; priority: MainTodoData['priority'] },
+): TodoFormDraft {
+  const titleInput = row.querySelector('.todo-edit-title') as HTMLInputElement | null;
+  const dueInput = row.querySelector('.todo-edit-due') as HTMLInputElement | null;
+  const prBtns = Array.from(row.querySelectorAll('.todo-edit-pr-btn')) as HTMLButtonElement[];
+  const pr = prBtns.find((b) => b.classList.contains('active'))?.dataset.priority;
+  const notifyCheck = row.querySelector('.todo-edit-notify-check') as HTMLInputElement | null;
+  const notifyTouched = !!(notifyCheck && notifyCheck.dataset.touched === '1');
+  return {
+    title: titleInput ? titleInput.value : fallback.title,
+    dueText: dueInput ? dueInput.value : fallback.dueText,
+    priority: pr === 'low' || pr === 'medium' || pr === 'high' ? pr : fallback.priority,
+    notify: notifyTouched ? notifyCheck!.checked === true : undefined,
+  };
+}
+
 /** 读取当前 DOM 编辑表单的实时输入作为重绘预填草稿（2026-12-02）：
- *  编辑中条目仍在待办列表时返回 {title,dueText,priority}（实时输入 > 条目保存值），推送重绘不丢输入；
+ *  编辑中条目仍在待办列表时返回草稿（实时输入 > 条目保存值），推送重绘不丢输入；
  *  条目已删除/转回普通条目时退出编辑态并返回 null（同 id 条目重现也不再回编辑态）；
  *  表单不在 DOM（如切视图后）返回 null，按条目保存值预填。 */
-function readTodoEditDraft(todos: MainHistoryItem[]): { title: string; dueText: string; priority: MainTodoData['priority'] } | null {
+function readTodoEditDraft(todos: MainHistoryItem[]): TodoFormDraft | null {
   if (!editingTodoId) return null;
   const editingItem = todos.find((i) => i.id === editingTodoId);
   if (!editingItem) {
     editingTodoId = null; // 条目已删除/已撤销转换：退出编辑态（同 id 条目重现也不再回编辑态）
     return null;
   }
-  const row = listEl.querySelector('.editing');
+  const row = listEl.querySelector('.editing') as HTMLElement | null;
   if (!row) return null;
-  const titleInput = row.querySelector('.todo-edit-title') as HTMLInputElement | null;
-  const dueInput = row.querySelector('.todo-edit-due') as HTMLInputElement | null;
-  const prBtns = Array.from(row.querySelectorAll('.todo-edit-pr-btn')) as HTMLButtonElement[];
-  const pr = prBtns.find((b) => b.classList.contains('active'))?.dataset.priority;
-  return {
-    title: titleInput ? titleInput.value : editingItem.todo!.title,
-    dueText: dueInput ? dueInput.value : (editingItem.todo!.dueText || ''),
-    priority: pr === 'low' || pr === 'medium' || pr === 'high' ? pr : editingItem.todo!.priority,
-  };
+  return readTodoFormInputs(row, {
+    title: editingItem.todo!.title,
+    dueText: editingItem.todo!.dueText || '',
+    priority: editingItem.todo!.priority,
+  });
 }
 
-/** 行内编辑态行（2026-12-02 待办支持编辑）：title / priority / dueText 可改，其余字段原值保留。
- *  draft（2026-12-02）：重绘保留编辑输入时传入的实时草稿（实时输入 > 条目保存值），不传则按保存值预填 */
-function buildTodoEditRow(
-  item: MainHistoryItem,
-  el: HTMLElement,
-  draft?: { title: string; dueText: string; priority: MainTodoData['priority'] } | null,
-): HTMLElement {
-  const t = item.todo!;
-  el.classList.add('editing');
+/** 读取当前 DOM 新建表单的实时输入作为重绘预填草稿（2026-12-07 spec A7）：
+ *  与编辑态草稿保留同构：新建中推送重绘不丢输入；表单不在 DOM 返回 null（按默认值预填）。 */
+function readTodoCreateDraft(): TodoFormDraft | null {
+  if (!creatingTodo) return null;
+  const row = listEl.querySelector('.creating') as HTMLElement | null;
+  if (!row) return null;
+  return readTodoFormInputs(row, { title: '', dueText: '', priority: 'medium' });
+}
+
+/** 截止时间输入 → 解析结果（2026-12-07 自 saveTodoEdit 抽出，表单联动与保存共用同一口径）：
+ *  dueText 走 parseTodo 归一化；dueLabel 沿用转待办推导口径；dueAt 仅在可解析（数值）时给出 */
+function resolveTodoDue(dueRaw: string): { dueText: string; dueLabel: string; dueAt?: number } {
+  const dueText = dueRaw.trim();
+  const utils = getTodoUtils();
+  if (!utils) return { dueText, dueLabel: dueText }; // utils 不可用时兜底：原样作展示标签
+  const parsed = utils.parseTodo(dueText);
+  const out: { dueText: string; dueLabel: string; dueAt?: number } = {
+    dueText: parsed.dueText || dueText,
+    dueLabel: parsed.dueLabel,
+  };
+  if (typeof parsed.dueAt === 'number') out.dueAt = parsed.dueAt;
+  return out;
+}
+
+/** 表单实时状态（2026-12-07）：保存回调统一读取，编辑行与新建行共用 */
+interface TodoFormState {
+  titleInput: HTMLInputElement;
+  dueInput: HTMLInputElement;
+  /** 当前选中优先级（随点击实时变化） */
+  priority: MainTodoData['priority'];
+  /** 截止时间解析结果（resolveTodoDue 同口径） */
+  due: { dueText: string; dueLabel: string; dueAt?: number };
+  /** 到时间通知（2026-12-07 F2）：仅截止时间可解析时为布尔（= 当前勾选态）；否则 undefined（载荷不带该字段） */
+  notify: boolean | undefined;
+}
+
+/**
+ * 构建待办表单字段（2026-12-07 自 buildTodoEditRow 抽出，编辑行与新建行共用）：
+ * 标题 / 优先级 picks / 截止时间输入 / 保存取消；空标题禁用保存、Enter 保存、Esc 取消；
+ * 展开后聚焦标题（与既有编辑态行为一致）。
+ * @param {object} cfg 预填值（title/dueText/priority）与保存/取消回调
+ * @return {HTMLElement} .todo-edit-form 表单元素
+ */
+function buildTodoEditForm(cfg: {
+  title: string;
+  dueText: string;
+  priority: MainTodoData['priority'];
+  /** 到时间通知初值（2026-12-07）：touched=true 时以 checked 为准（用户已选择）；否则按默认规则联动 */
+  notifyTouched?: boolean;
+  notifyChecked?: boolean;
+  onSave: (state: TodoFormState) => void;
+  onCancel: () => void;
+}): HTMLElement {
   const form = document.createElement('div');
   form.className = 'todo-edit-form';
   const titleInput = document.createElement('input') as HTMLInputElement;
   titleInput.className = 'todo-edit-title';
-  titleInput.value = draft ? draft.title : t.title;
+  titleInput.value = cfg.title;
   titleInput.placeholder = '待办标题';
   const dueInput = document.createElement('input') as HTMLInputElement;
   dueInput.className = 'todo-edit-due';
-  dueInput.value = draft ? draft.dueText : (t.dueText || '');
+  dueInput.value = cfg.dueText;
   dueInput.placeholder = '截止时间，如「明天 下午3点」，可留空';
   const picks = document.createElement('div');
   picks.className = 'todo-edit-priority';
-  let priority = draft ? draft.priority : t.priority;
+  let priority = cfg.priority;
   const prBtns: HTMLButtonElement[] = [];
   for (const p of ['low', 'medium', 'high'] as const) {
     const b = document.createElement('button') as HTMLButtonElement;
@@ -543,6 +654,47 @@ function buildTodoEditRow(
   }
   const actions = document.createElement('div');
   actions.className = 'todo-edit-actions';
+  // 「到时间通知」勾选框（2026-12-07 spec B1）：随截止时间可解析性实时联动；
+  // 可解析 → 可用且未手动改过时默认勾选；不可解析/为空 → 置灰不勾选 + title 提示。
+  const notifyLabel = document.createElement('label');
+  notifyLabel.className = 'todo-edit-notify';
+  const notifyCheck = document.createElement('input') as HTMLInputElement;
+  notifyCheck.type = 'checkbox';
+  notifyCheck.className = 'todo-edit-notify-check';
+  const notifyText = document.createElement('span');
+  notifyText.className = 'todo-edit-notify-text';
+  notifyText.textContent = '到时间通知';
+  notifyLabel.appendChild(notifyCheck);
+  notifyLabel.appendChild(notifyText);
+  let notifyTouched = cfg.notifyTouched === true;
+  let notifyChecked = cfg.notifyChecked === true;
+  if (notifyTouched) notifyCheck.dataset.touched = '1'; // touched 状态随 DOM 走，重绘草稿读取依赖
+  const syncNotify = () => {
+    const parseable = typeof resolveTodoDue(dueInput.value).dueAt === 'number';
+    if (!parseable) {
+      notifyCheck.checked = false;
+      notifyCheck.disabled = true;
+      notifyCheck.title = '填写截止时间后可提醒';
+      notifyLabel.title = '填写截止时间后可提醒';
+      notifyLabel.classList.add('disabled');
+      notifyLabel.classList.remove('checked');
+      return;
+    }
+    notifyCheck.disabled = false;
+    notifyCheck.title = '';
+    notifyLabel.title = '';
+    notifyLabel.classList.remove('disabled');
+    notifyCheck.checked = notifyTouched ? notifyChecked : true;
+    notifyLabel.classList.toggle('checked', notifyCheck.checked === true);
+  };
+  dueInput.addEventListener('input', syncNotify); // 截止时间输入实时联动
+  notifyCheck.addEventListener('change', () => {
+    notifyTouched = true; // 用户手动改过后不再被默认值覆盖
+    notifyChecked = notifyCheck.checked === true;
+    notifyCheck.dataset.touched = '1';
+    notifyLabel.classList.toggle('checked', notifyChecked);
+  });
+  syncNotify();
   const save = document.createElement('button') as HTMLButtonElement;
   save.type = 'button';
   save.className = 'todo-edit-save';
@@ -555,8 +707,15 @@ function buildTodoEditRow(
   const syncSaveDisabled = () => { save.disabled = titleInput.value.trim().length === 0; };
   titleInput.addEventListener('input', syncSaveDisabled);
   syncSaveDisabled();
-  const onSave = () => void saveTodoEdit(item, titleInput, dueInput, priority);
-  const onCancel = () => { editingTodoId = null; renderTodoList(); };
+  const onSave = () => cfg.onSave({
+    titleInput,
+    dueInput,
+    priority,
+    due: resolveTodoDue(dueInput.value),
+    // 到时间通知（2026-12-07 spec B2）：可解析 → 当前勾选态；不可解析 → undefined（载荷不带该字段）
+    notify: typeof resolveTodoDue(dueInput.value).dueAt === 'number' ? notifyCheck.checked === true : undefined,
+  });
+  const onCancel = () => cfg.onCancel();
   save.addEventListener('click', (e) => { e.stopPropagation(); onSave(); });
   cancel.addEventListener('click', (e) => { e.stopPropagation(); onCancel(); });
   // Enter 保存 / Esc 取消（编辑态输入框内，2026-12-02）
@@ -571,39 +730,52 @@ function buildTodoEditRow(
   form.appendChild(titleInput);
   form.appendChild(picks);
   form.appendChild(dueInput);
+  form.appendChild(notifyLabel);
   form.appendChild(actions);
-  el.appendChild(form);
   setTimeout(() => titleInput.focus(), 0);
+  return form;
+}
+
+/** 行内编辑态行（2026-12-02 待办支持编辑）：title / priority / dueText 可改，其余字段原值保留。
+ *  draft（2026-12-02）：重绘保留编辑输入时传入的实时草稿（实时输入 > 条目保存值），不传则按保存值预填。
+ *  表单字段构建共用 buildTodoEditForm（2026-12-07，新建行同款）。 */
+function buildTodoEditRow(
+  item: MainHistoryItem,
+  el: HTMLElement,
+  draft?: TodoFormDraft | null,
+): HTMLElement {
+  const t = item.todo!;
+  el.classList.add('editing');
+  el.appendChild(buildTodoEditForm({
+    title: draft ? draft.title : t.title,
+    dueText: draft ? draft.dueText : (t.dueText || ''),
+    priority: draft ? draft.priority : t.priority,
+    // 编辑态初值（2026-12-07 spec B1）：条目已存 notify 为布尔 → 以它为准且视为已改过；草稿 notify 为布尔同理
+    notifyTouched: draft ? typeof draft.notify === 'boolean' : typeof t.notify === 'boolean',
+    notifyChecked: draft ? draft.notify === true : t.notify === true,
+    onSave: (state) => void saveTodoEdit(item, state),
+    onCancel: () => { editingTodoId = null; renderTodoList(); },
+  }));
   return el;
 }
 
-/** 保存行内编辑（2026-12-02）：合成完整 todo（completed / createdAt / tags / sourceLine 原值保留）全量覆写 */
-async function saveTodoEdit(
-  item: MainHistoryItem,
-  titleInput: HTMLInputElement,
-  dueInput: HTMLInputElement,
-  priority: MainTodoData['priority'],
-): Promise<void> {
-  const title = titleInput.value.trim();
-  if (!title) return; // 空标题：保存按钮已禁用，此处兕底
-  const dueText = dueInput.value.trim();
-  // dueLabel 沿用转待办 parseTodo 的推导口径（渲染层复用同一函数，保证展示一致）
-  let outDueText = dueText;
-  let outDueLabel = '';
-  let outDueAt: number | undefined; // （2026-12-03）绝对到期时间随 parseTodo 产出
-  const utils = getTodoUtils();
-  if (utils) {
-    const parsed = utils.parseTodo(dueText);
-    outDueText = parsed.dueText || dueText;
-    outDueLabel = parsed.dueLabel;
-    if (typeof parsed.dueAt === 'number') outDueAt = parsed.dueAt;
-  } else {
-    outDueLabel = dueText; // utils 不可用时兕底：原样作展示标签
-  }
-  const todo: MainTodoData = { ...item.todo!, title, priority, dueText: outDueText, dueLabel: outDueLabel };
+/** 保存行内编辑（2026-12-02）：合成完整 todo（completed / createdAt / tags / sourceLine 原值保留）全量覆写。
+ *  state（2026-12-07）：表单实时状态由 buildTodoEditForm 统一产出（due 解析口径共用）。 */
+async function saveTodoEdit(item: MainHistoryItem, state: TodoFormState): Promise<void> {
+  const title = state.titleInput.value.trim();
+  if (!title) return; // 空标题：保存按钮已禁用，此处兜底
+  const todo: MainTodoData = { ...item.todo!, title, priority: state.priority, dueText: state.due.dueText, dueLabel: state.due.dueLabel };
   // （2026-12-03）dueAt 按新 dueText 重算写入；清空/不可解析时移除旧值，避免展示层用陈旧时间
-  if (typeof outDueAt === 'number') todo.dueAt = outDueAt;
-  else delete todo.dueAt;
+  // （2026-12-07 spec B2）可解析 → 写入当前勾选态；不可解析 → 不带 notify 字段
+  if (typeof state.due.dueAt === 'number') {
+    todo.dueAt = state.due.dueAt;
+    todo.notify = state.notify === true;
+  } else {
+    delete todo.dueAt;
+    delete todo.notify;
+  }
+  // （2026-12-07 spec B2）改期清除稍后：新 dueAt 与条目旧 dueAt 不同 → 旧 snoozeUntil 不再有意义
+  if (state.due.dueAt !== (item.todo! as MainTodoData).dueAt) delete todo.snoozeUntil;
   const r = await window.clipboardAPI.setItemTodo(item.id, todo);
   if (!r || r.ok === false) {
     showToast(r && r.error ? r.error : '保存失败');
@@ -612,6 +784,113 @@ async function saveTodoEdit(
   editingTodoId = null;
   await refresh();
   if (activePanel === 'todo') renderTodoList();
+}
+
+/** 「＋ 新建待办」入口行（2026-12-07 spec A1/A2）：待办列表首行常驻（空列表也在）；
+ *  点击开合新建表单（再点收起，不产生数据）。 */
+function buildTodoAddBar(): HTMLElement {
+  const bar = document.createElement('div');
+  bar.className = 'todo-add-bar';
+  const btn = document.createElement('button') as HTMLButtonElement;
+  btn.type = 'button';
+  btn.className = 'todo-add-btn';
+  btn.textContent = '＋ 新建待办';
+  btn.title = creatingTodo ? '收起新建表单' : '手动新建一条待办';
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    creatingTodo = !creatingTodo;
+    renderTodoList();
+  });
+  bar.appendChild(btn);
+  return bar;
+}
+
+/** 新建态行（2026-12-07 spec A2）：复用编辑表单字段构建；初始空标题 / medium / 空截止时间，草稿优先。 */
+function buildTodoCreateRow(draft?: TodoFormDraft | null): HTMLElement {
+  const el = document.createElement('div');
+  el.className = 'todo-row creating';
+  el.appendChild(buildTodoEditForm({
+    title: draft ? draft.title : '',
+    dueText: draft ? draft.dueText : '',
+    priority: draft ? draft.priority : 'medium',
+    notifyTouched: draft ? typeof draft.notify === 'boolean' : false,
+    notifyChecked: draft ? draft.notify === true : false,
+    onSave: (state) => void saveTodoCreate(state),
+    onCancel: () => { creatingTodo = false; renderTodoList(); },
+  }));
+  return el;
+}
+
+/** 保存手动新建（2026-12-07 spec A3/A4）：标题非空才落库；成功收起表单并高亮新条目，失败保留表单与输入。
+ *  载荷：完整 MainTodoData（tags 空 / completed false / createdAt 当前时刻）；dueAt 可解析才带。 */
+async function saveTodoCreate(state: TodoFormState): Promise<void> {
+  const title = state.titleInput.value.trim();
+  if (!title) return; // 空标题：保存按钮已禁用，此处兜底
+  if (createTodoSaving) return; // 请求在途：防 Enter 连击重复落库
+  if (typeof window.clipboardAPI.createTodo !== 'function') {
+    showToast('当前版本不支持手动新建待办'); // 旧主进程未提供 IPC：明示而非静默
+    return;
+  }
+  const todo: MainTodoData = {
+    title,
+    priority: state.priority,
+    dueText: state.due.dueText,
+    dueLabel: state.due.dueLabel,
+    tags: [],
+    completed: false,
+    createdAt: Date.now(),
+  };
+  if (typeof state.due.dueAt === 'number') {
+    todo.dueAt = state.due.dueAt;
+    todo.notify = state.notify === true; // （2026-12-07 spec B2）可解析 → 写入勾选态；不可解析不带
+  }
+  createTodoSaving = true;
+  try {
+    const r = await window.clipboardAPI.createTodo(todo);
+    if (!r || r.ok === false) {
+      showToast(r && r.error ? r.error : '新建待办失败'); // 失败：表单与输入保留（spec A4）
+      return;
+    }
+    creatingTodo = false;
+    await refresh(); // 内部按当前视图重绘（表单随之收起）
+    if (activePanel === 'todo' && r.id) {
+      highlightTodoId = r.id; // 高亮新条目（spec A3：出现在「待完成」组顶部；渲染后自清）
+      renderTodoList();
+    }
+  } catch (err) {
+    showToast('新建待办失败');
+    console.warn('[Todo] 手动新建失败:', err && (err as Error).message);
+  } finally {
+    createTodoSaving = false;
+  }
+}
+
+/** 删除手动待办（2026-12-07 spec A6）：removeItem 后 toast「已删除待办 · 撤销」；
+ *  撤销 = 以原 todo 数据重建（createdAt 保留）+ 刷新。普通待办的「撤销转换」不受影响。 */
+async function onDeleteManualTodo(item: MainHistoryItem): Promise<void> {
+  const savedTodo = item.todo!;
+  const r = await window.clipboardAPI.removeItem(item.id);
+  if (r && typeof r === 'object' && !Array.isArray(r) && (r as { ok?: boolean }).ok === false) {
+    showToast('删除失败');
+    return;
+  }
+  await refresh();
+  if (activePanel === 'todo') renderTodoList();
+  showActionToast('已删除待办', '撤销', async () => {
+    if (typeof window.clipboardAPI.createTodo !== 'function') return;
+    try {
+      const res = await window.clipboardAPI.createTodo(savedTodo);
+      if (!res || res.ok === false) {
+        showToast(res && res.error ? res.error : '恢复失败');
+        return;
+      }
+      await refresh();
+      if (activePanel === 'todo') renderTodoList();
+    } catch (err) {
+      showToast('恢复失败');
+      console.warn('[Todo] 撤销删除待办失败:', err && (err as Error).message);
+    }
+  });
 }
 
 // ========== 标签搜索（2026-09-11，[ClipSense] 标签搜索支持） ==========
@@ -1116,8 +1395,10 @@ function applyTagAndSearchFilter(input: MainHistoryItem[]): MainHistoryItem[] {
  * @returns {MainHistoryItem[]} 通过筛选的条目，置顶在前
  */
 function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
+  // 手动待办（2026-12-07 spec A5）仅待办视图可见：剪贴板列表/筛选/搜索/粘贴一律排除
+  const visible = history.filter((item) => item.origin !== 'manual');
   // 五维度交集（2026-12-07 扩展）：类型 ∧ 时间段 ∧ 置顶 ∧ 标签 ∧ 搜索词
-  const passing = history.filter(item =>
+  const passing = visible.filter(item =>
     matchesTypeFilter(item) && matchesTimeFilter(item) && matchesPinnedFilter(item));
   const pinned = applyTagAndSearchFilter(passing.filter((i) => i.pinned));
   const normal = applyTagAndSearchFilter(passing.filter((i) => !i.pinned));
@@ -1135,7 +1416,9 @@ function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
  * 计数唯一展示位收敛为 header #headerMeta）
  */
 function updateStats(): void {
-  const total = fullHistory.length;
+  // 手动待办（2026-12-07 spec A5）不计入「共 N 条」：total 与 latest 都只看剪贴板条目
+  const clipItems = fullHistory.filter((item) => item.origin !== 'manual');
+  const total = clipItems.length;
   // Header 辅助行（方案 A，2026-09-28）：「共 N 条 · 上次复制时间」。
   // 数据源：total = fullHistory.length；rel = history[0].timestamp
   // 相对时间（3 分钟前/2 小时前/昨天）。防御式取用：旧 DOM 桩 harness（new Function
@@ -1144,7 +1427,7 @@ function updateStats(): void {
   // meta 文字改写独立内层 span（index.html 同步补 <span id="headerMetaText">）。
   const metaEl = document.getElementById('headerMetaText');
   if (metaEl) {
-    const latest = fullHistory[0];
+    const latest = clipItems[0];
     // 筛选态计数（2026-12-07 spec R11 / D-04）：类型或标签筛选生效时显示「已筛出 x / N」。
     // 词条复用既有 statFiltered（此前定义了但零调用）；不新引入计数字段名
     //（tests/header-hover.wiring.dom.test.js I3 守卫：本文件不得出现历史遗留的计数变量名）。无筛选时保持 headerMeta 原格式逐字不变。
@@ -1692,11 +1975,25 @@ function renderConfirmDue(): void {
     confirmCtx.todo.dueText = '';
     confirmCtx.todo.dueLabel = '';
     delete confirmCtx.todo.dueAt; // （2026-12-03）清除到期时同步移除绝对时间，避免提交陈旧 dueAt
-    return;
+    return; // 勾选框在行内，随行一起隐藏
   }
   confirmDueRow.hidden = false;
   confirmDueChip.textContent = label;
   confirmDueChip.title = confirmCtx.todo.dueText;
+  syncConfirmNotify();
+}
+
+/** 确认卡片「到时间通知」联动（2026-12-07 spec B3）：每次重新识别时间/切换行选择重置为默认勾选；
+ *  时间不可解析（无数值 dueAt，如「13月40日」）→ 置灰不勾选（与表单规则 B1 同口径，不给虚假承诺）。 */
+function syncConfirmNotify(): void {
+  if (!confirmNotifyCheck || !confirmNotifyPick) return;
+  const parseable = typeof confirmCtx?.todo.dueAt === 'number';
+  confirmNotifyCheck.disabled = !parseable;
+  confirmNotifyCheck.checked = parseable;
+  confirmNotifyCheck.title = parseable ? '' : '填写截止时间后可提醒';
+  confirmNotifyPick.title = parseable ? '' : '填写截止时间后可提醒';
+  confirmNotifyPick.classList.toggle('disabled', !parseable);
+  confirmNotifyPick.classList.toggle('checked', parseable);
 }
 
 function renderConfirmMulti(text: string, utils: TodoUtilsApi): void {
@@ -1747,6 +2044,9 @@ async function onConfirmTodo(): Promise<void> {
   const ctx = confirmCtx;
   ctx.todo.title = confirmTitleInput.value.trim() || ctx.todo.title;
   ctx.todo.sourceLine = ctx.lineIndex;
+  // 到时间通知（2026-12-07 spec B3）：有时间且未移除 → 写入勾选态；否则不带 notify 字段
+  if (confirmDueRow.hidden || typeof ctx.todo.dueAt !== 'number') delete ctx.todo.notify;
+  else ctx.todo.notify = !!(confirmNotifyCheck && confirmNotifyCheck.checked);
   closeTodoConfirm();
   const r = await window.clipboardAPI.setItemTodo(ctx.item.id, ctx.todo);
   if (!r || r.ok === false) {
@@ -2410,6 +2710,21 @@ window.clipboardAPI.onHistoryUpdated((history) => {
   renderTagFilter();
   updateStats();
 });
+
+// 提醒窗「查看」（2026-12-07 spec C6）：主进程 todo:focus → 切待办视图 + 高亮该行；
+// 顺带退出编辑/新建态（避免高亮行被表单顶替）。旧主进程无此推送时静默降级（运行时守卫兼容旧桩）。
+if (window.clipboardAPI && typeof window.clipboardAPI.onTodoFocus === 'function') {
+  window.clipboardAPI.onTodoFocus((id) => {
+    highlightTodoId = id;
+    editingTodoId = null;
+    creatingTodo = false;
+    if (activePanel !== 'todo') switchPanel('todo'); // 内部触发 renderTodoList
+    else renderTodoList();
+    // 高亮行可能不在视口（列表较长）：滚到可见，「查看」语义才完整；桩无此方法时跳过
+    const target = listEl.querySelector('.todo-row.highlight') as HTMLElement | null;
+    if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'nearest' });
+  });
+}
 
 // ========== 倒计时显示（方案 B：环形入固定按钮，2026-09-10） ==========
 // 倒计时徽标已从 header-actions 移除（空洞根治）；倒计时改由 pinBtn 三态表达：

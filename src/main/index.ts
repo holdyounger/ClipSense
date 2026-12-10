@@ -326,6 +326,21 @@ const { DEFAULT_ACCENT: TRAY_ICON_DEFAULT_ACCENT, renderTrayIconPng } = require(
 const StatsModule = require('./stats') as typeof import('./stats');
 // 文件预览纯函数（2026-11-30 图片放大与文件预览）：分类/读取/格式化直测缝
 const fp = require('./file-preview') as typeof import('./file-preview');
+// 待办手动添加与到期提醒（2026-12-07 REQ-待办手动添加与到期提醒）：纯逻辑（零 electron 依赖）与提醒窗
+// 生命周期（electron 经参数注入）分属两个模块，均可被 node:test 直测；接线方法集中在 pushHistory 之后
+const { scanDueReminders, effectiveReminderAt, isSensitiveTodo, truncateNotifyTitle, normalizeManualTodo } = require('./todo-reminder') as typeof import('./todo-reminder');
+const { createTodoNotifyWindow } = require('./todo-notify-window') as typeof import('./todo-notify-window');
+type TodoNotifyHandle = ReturnType<typeof import('./todo-notify-window')['createTodoNotifyWindow']>;
+type ReminderTodoView = import('./todo-reminder').ReminderTodoView;
+/** 待办到期扫描间隔（spec C1：主进程每 5s 扫描） */
+const TODO_REMINDER_SCAN_MS = 5000;
+/**
+ * 提醒窗空闲预热延时（编排裁定 2026-12-07：懒建 + 启动后预热）：须早于首次扫描（init 后 5s），
+ * 让页面与主题在首条提醒前就绪（首条提醒即时出现），又不拖慢开机首秒。
+ */
+const TODO_NOTIFY_WARMUP_MS = 3000;
+/** todo:create 返回形态（spec §5.2） */
+type TodoCreateResult = { ok: boolean; id?: string; error?: string };
 
 // ==================== 修饰键键态探针（2026-10-13，Alt 按住穿透） ====================
 // 面板 WS_EX_NOACTIVATE 不夺焦：用户按 Alt 时系统焦点在目标应用，渲染层收不到
@@ -533,6 +548,12 @@ class ClipboardSpikeApp {
   _trayMenuHoldBlurTimer: ReturnType<typeof setTimeout> | null = null; // 120s 兜底：到点自动清位
   skillsWindow: MenuWindowWindow | null = null; // 形象工坊：Skills 预览 + 多平台导入浮窗（2026-11-18，懒创建单例）
   updateWindow: MenuWindowWindow | null = null; // 检查更新独立窗（2026-12-01，懒创建单例；下载进度实时展示）
+  /** 待办到期提醒窗句柄（2026-12-07 待办手动添加与到期提醒）：_initTodoReminder 创建；提醒模块任何异常只落诊断，不影响启动 */
+  _todoNotify: TodoNotifyHandle | null = null;
+  /** 待办到期扫描定时器（5s；2026-12-07）：init 启动，before-quit 经 _disposeTodoReminder 释放 */
+  _todoReminderTimer: ReturnType<typeof setInterval> | null = null;
+  /** 提醒窗空闲预热定时器（3s；2026-12-07）：init 启动并 unref，before-quit 经 _disposeTodoReminder 释放 */
+  _todoNotifyWarmupTimer: ReturnType<typeof setTimeout> | null = null;
   _menuShownAt: number = 0;
   _menuWinPollId: ReturnType<typeof setInterval> | null = null; // 菜单窗出界关闭轮询（2026-11-16 主进程接管）
   _menuWinReveal: (() => void) | null = null; // 菜单窗显示回调（loadFile promise / did-finish-load 双路触发）
@@ -3235,6 +3256,14 @@ window.__clipSenseBarHover = function (on) {
     ipcMain.handle('remove-item-todo', (event, id: string) => this.monitor.removeItemTodo(id));
     ipcMain.handle('toggle-todo-complete', (event, id: string) => this.monitor.toggleTodoComplete(id));
 
+    // 待办手动新建 + 提醒窗动作回传（2026-12-07 REQ-待办手动添加与到期提醒）
+    // todo:create 只收纯数据（白名单归一化见 _createTodo），零路径、零出网
+    ipcMain.handle('todo:create', (_e, todo: unknown) => this._createTodo(todo));
+    // todo-notify:action 只认提醒窗自己的页面（评审 R-21：句柄比对 event.sender 与窗口的 webContents）
+    ipcMain.on('todo-notify:action', (event, payload: unknown) => {
+      if (this._todoNotify?.isSender(event.sender)) this._todoNotify.handleAction(payload);
+    });
+
     // ==================== 图片放大与文件预览（2026-11-30，方案 §4） ====================
     // 安全模型（红线 2）：两个 handler 均只收条目 id（对齐 copy-item id-only 模式），
     // 主进程自查 history 取数据——渲染层永不传路径。
@@ -4185,6 +4214,266 @@ window.__clipSenseBarHover = function (on) {
     }
   }
 
+  // ========== 待办手动添加与到期提醒（2026-12-07 REQ-待办手动添加与到期提醒） ==========
+
+  /**
+   * 初始化待办到期提醒：升级首启一次性迁移 → 创建提醒窗句柄 → 3s 空闲预热 → 启动 5s 扫描器（spec C1）。
+   * 在历史恢复（loadFromStorage）之后调用；调用方以 try/catch 包住——本模块异常不得中断启动（spec §3-7）。
+   * 首次扫描在 5s 后：避开开机首秒的面板入场动画；≤24h 错过的提醒届时补发（spec C4）。
+   */
+  _initTodoReminder(): void {
+    // ① 升级首启一次性迁移（先于扫描器启动；本方法自身不抛）
+    this._bootstrapTodoReminderOnce();
+    this._todoNotify = createTodoNotifyWindow({
+      BrowserWindow,
+      screen,
+      htmlPath: path.join(__dirname, '../renderer/todo-notify.html'),
+      onAction: (action, id) => this._onTodoNotifyAction(action, id),
+      // 提醒窗懒创建：主题变量需在此补挂（_applyThemeToWindows 只覆盖启动时已存在的窗口）。
+      // 句柄在页面握手（可能早于 did-finish-load）时即展示：除 _hookThemeInjection（钩 did-finish-load）外，
+      // 在握手时刻再注入一次（幂等），作为二保险
+      onCreated: (win) => {
+        const w = win as unknown as MenuWindowWindow;
+        this._hookThemeInjection(w);
+        w.webContents.once('todo-notify:ready', () => this._applyThemeToWindow(w));
+      },
+      // 主题闸门（页面方向实测）：页面 ready 在 DOMContentLoaded 发出，而注入脚本异步执行——
+      // 若收到 ready 就立即 show，首帧会先闪兜底紫。句柄在页面就绪后、首次展示前调用一次并等其完成
+      themeGate: (win) => this._themeGateForWindow(win as unknown as MenuWindowWindow),
+      // 平台经参数注入（darwin 下窗口参数分支，照搬桌宠舞台 / 贴边条的实机修法，评审 R-09）
+      platform: process.platform,
+      // 出队前复核（评审 R-04）：排队期间条目已在面板被完成 / 删除 → 不再弹
+      shouldShow: (id) => {
+        const item = this.monitor.getHistory().find((h) => h.id === id);
+        return !!item && !!item.todo && !item.todo.completed;
+      },
+      // 每次展示后重申 WS_EX_NOACTIVATE（评审 R-07，桌宠 / 主面板同款）：focusable:false 只禁键盘焦点链，
+      // 鼠标点击仍会触发激活；_applyNoActivate 自带平台守卫与 try/catch
+      onShown: (win) => {
+        if (typeof this._applyNoActivate !== 'function') return;
+        try { this._applyNoActivate(win as unknown as { getNativeWindowHandle: () => Buffer }); } catch (_) { /* 重申失败不影响展示 */ }
+      },
+      diag: (line) => _modDiag('[TodoNotify] ' + line),
+    });
+    // ② 空闲预热（编排裁定）：3s 后预建提醒窗，页面与主题在首次扫描（5s）前就绪；
+    //    预热失败或 3s 内就到期的提醒仍走句柄的懒建排队路径。unref：不拖住进程退出
+    this._todoNotifyWarmupTimer = setTimeout(() => {
+      this._todoNotifyWarmupTimer = null;
+      try { this._todoNotify?.ensure(); } catch (_) { /* 预热失败不影响提醒链路 */ }
+    }, TODO_NOTIFY_WARMUP_MS);
+    if (this._todoNotifyWarmupTimer && typeof this._todoNotifyWarmupTimer.unref === 'function') {
+      this._todoNotifyWarmupTimer.unref();
+    }
+    // ③ 到期扫描器
+    this._todoReminderTimer = setInterval(() => this._scanTodoReminders(), TODO_REMINDER_SCAN_MS);
+  }
+
+  /**
+   * 升级首启一次性迁移（2026-12-07 编排裁定：提醒功能从升级后首启此刻起算）：
+   * 存量未完成且已过生效时间点的待办直接置「已提醒」，避免升级后 5s 内逐条补弹（「升级即响」最坏形态）。
+   * 一次性语义靠配置键 todoReminderBootstrapped 保证——此后重启 / 唤醒仍按 spec C4 正常补发 ≤24h 错过的提醒。
+   * 读 / 写配置各自 try/catch：读失败或返回非对象按「尚未迁移」处理（多标不多弹）；写失败下次启动重做；全程不抛。
+   * （注：storage._writeConfig 当前内部吞掉写失败、从不抛——真实写失败表现为键未落盘，下次启动自然重做；
+   * 这里的 try/catch 是防 storage 日后改为抛错的护栏。）
+   * @return 本次标记的待办条数（已迁移过返回 0）
+   */
+  _bootstrapTodoReminderOnce(): number {
+    let marked = 0;
+    try {
+      let bootstrapped = false;
+      try {
+        const cfg = this.storage._readConfig();
+        bootstrapped = !!cfg && typeof cfg === 'object' && cfg.todoReminderBootstrapped === true;
+      } catch (err) {
+        _modDiag('[TodoReminder] 升级首启迁移：读配置失败，按「尚未迁移」处理: ' + (err instanceof Error ? err.message : String(err)));
+      }
+      if (bootstrapped) return 0;
+      const now = Date.now();
+      for (const item of this.monitor.getHistory()) {
+        const todo = item && item.todo;
+        if (!todo || todo.completed) continue;
+        const effectiveAt = effectiveReminderAt(todo);
+        if (effectiveAt === null || effectiveAt > now || todo.remindedFor === effectiveAt) continue;
+        if (this.monitor.markTodoReminded(item.id, effectiveAt).ok) marked++;
+      }
+      try {
+        this.storage._writeConfig({ todoReminderBootstrapped: true });
+      } catch (err) {
+        _modDiag('[TodoReminder] 升级首启迁移：写配置失败，下次启动重做: ' + (err instanceof Error ? err.message : String(err)));
+      }
+      _modDiag('[TodoReminder] 升级首启迁移完成：已标记 ' + marked + ' 条存量过期待办（不补弹）');
+    } catch (err) {
+      _modDiag('[TodoReminder] 升级首启迁移异常（忽略，不影响提醒初始化）: ' + (err instanceof Error ? err.message : String(err)));
+    }
+    return marked;
+  }
+
+  /**
+   * 提醒窗主题闸门（2026-12-07 页面方向实测）：对窗口执行一次主题变量注入并返回其 Promise，
+   * 供提醒窗句柄在页面就绪后、首次展示前等待——防止首帧先闪兜底紫。
+   * 脚本与 _applyThemeToWindow 同源（themeInjectScript + deriveTheme + _getThemeOverrides）；
+   * 注入失败（reject / 同步抛错 / 窗口已销毁）也 resolve：闸门不阻塞展示。
+   * @param win 提醒窗
+   * @return 注入完成的 Promise（永不 reject）
+   */
+  _themeGateForWindow(win: MenuWindowWindow): Promise<unknown> {
+    try {
+      if (!win || win.isDestroyed() || !win.webContents) return Promise.resolve(undefined);
+      const state = this._getThemeOverrides();
+      const script = themeInjectScript(deriveTheme(state.themeColor, {
+        border: state.themeBorderColor,
+        title: state.themeTitleColor,
+      }));
+      return Promise.resolve(win.webContents.executeJavaScript(script)).catch(() => undefined);
+    } catch (_) {
+      return Promise.resolve(undefined);
+    }
+  }
+
+  /** 退出清理（before-quit）：停扫描器、清预热定时器并销毁提醒窗；重复调用无副作用 */
+  _disposeTodoReminder(): void {
+    if (this._todoReminderTimer) {
+      clearInterval(this._todoReminderTimer);
+      this._todoReminderTimer = null;
+    }
+    if (this._todoNotifyWarmupTimer) {
+      clearTimeout(this._todoNotifyWarmupTimer);
+      this._todoNotifyWarmupTimer = null;
+    }
+    if (this._todoNotify) {
+      this._todoNotify.destroy();
+      this._todoNotify = null;
+    }
+  }
+
+  /**
+   * 扫描到期待办（spec C1–C4 / C10 / C11）：取 history 中带 todo 的条目映射成 ReminderTodoView → scanDueReminders。
+   * 「先写标记、后展示」：silent 与 notify 都先 markTodoReminded(id, 生效时间)，再对 notify 入队提醒窗——
+   * 保证同一时间点只弹一次、进程重启不重弹（spec C3 / §3-3）。整体 try/catch：扫描异常只落诊断，下轮重试。
+   */
+  _scanTodoReminders(): void {
+    try {
+      const now = Date.now();
+      const views: ReminderTodoView[] = [];
+      for (const item of this.monitor.getHistory()) {
+        if (!item || !item.todo) continue;
+        views.push({
+          id: item.id,
+          title: item.todo.title,
+          completed: !!item.todo.completed,
+          notify: item.todo.notify,
+          dueAt: item.todo.dueAt,
+          snoozeUntil: item.todo.snoozeUntil,
+          remindedFor: item.todo.remindedFor,
+          tags: item.todo.tags,
+        });
+      }
+      const { notify, silent } = scanDueReminders(views, now);
+      // 先写标记（silent 与 notify 都写）
+      let marked = false;
+      const ready: Array<{ view: ReminderTodoView; effectiveAt: number }> = [];
+      for (const view of silent) {
+        const effectiveAt = effectiveReminderAt(view);
+        if (effectiveAt !== null && this.monitor.markTodoReminded(view.id, effectiveAt).ok) marked = true;
+      }
+      for (const view of notify) {
+        const effectiveAt = effectiveReminderAt(view);
+        if (effectiveAt === null) continue;
+        // 写标记先于展示；标记失败（条目已不存在）则不展示
+        if (this.monitor.markTodoReminded(view.id, effectiveAt).ok) {
+          marked = true;
+          ready.push({ view, effectiveAt });
+        }
+      }
+      // 标记落盘先于展示（评审 R-15）：标记走 500ms 防抖，窗口期内进程被强杀会重启重弹——
+      // 有标记写入就同步落盘一次（一轮扫描至多一次）
+      if (marked) {
+        try { this.monitor.flushSync(); } catch (err) {
+          _modDiag('[TodoReminder] 标记后同步落盘失败（不影响提醒）: ' + (err instanceof Error ? err.message : String(err)));
+        }
+      }
+      // 提醒窗句柄缺席（初始化失败）：仍已写标记，只标记不弹
+      const notifyHandle = this._todoNotify;
+      if (!notifyHandle) return;
+      for (const entry of ready) {
+        const view = entry.view;
+        const sensitive = isSensitiveTodo(view);
+        notifyHandle.enqueue({
+          id: view.id,
+          // 敏感标签待办不外发标题（隐私红线，spec C11）
+          title: sensitive ? '' : truncateNotifyTitle(view.title),
+          dueAt: typeof view.dueAt === 'number' && Number.isFinite(view.dueAt) ? view.dueAt : null,
+          snoozeUntil: typeof view.snoozeUntil === 'number' && Number.isFinite(view.snoozeUntil) ? view.snoozeUntil : null,
+          sensitive,
+          overdueMs: now - entry.effectiveAt,
+        });
+      }
+    } catch (err) {
+      _modDiag('[TodoReminder] 扫描异常（忽略，下轮重试）: ' + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  /**
+   * 提醒窗动作分发（spec C6–C9）：open 唤面板并定位该待办；done 置已完成并同步面板；
+   * snooze 稍后 10 分钟（monitor 默认时长）；dismiss 仅收起。任何异常只落诊断。
+   * @param action 页面回传的动作
+   * @param id 待办所在条目 id
+   */
+  _onTodoNotifyAction(action: string, id: string): void {
+    try {
+      if (action === 'open') {
+        this._focusTodo(id);
+      } else if (action === 'done') {
+        if (this.monitor.completeTodo(id).ok) this.pushHistory();
+      } else if (action === 'snooze') {
+        // 编排裁定（2026-12-07）：snooze 后不推送面板（面板不展示「已稍后」状态）
+        this.monitor.snoozeTodo(id, Date.now());
+      }
+      // dismiss：仅收起，无后续动作
+    } catch (err) {
+      _modDiag('[TodoNotify] 动作处理异常 action=' + action + ' id=' + String(id) + ': '
+        + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  /**
+   * 「查看待办」（spec C6）：唤出主面板（贴边检测器 forceShow；缺席时 showInactive——兜底分支同样不夺焦，
+   * 评审 R-14），再推送 todo:focus 让渲染层切待办视图并高亮该行。主窗口不存在 / 已销毁时静默。
+   * @param id 待办所在条目 id
+   */
+  _focusTodo(id: string): void {
+    try {
+      if (this.edgeDetector) this.edgeDetector.forceShow();
+      else if (this.mainWindow && !this.mainWindow.isDestroyed()) this.mainWindow.showInactive();
+      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+        this.mainWindow.webContents.send('todo:focus', id);
+      }
+    } catch (err) {
+      _modDiag('[TodoNotify] 定位待办异常 id=' + String(id) + ': ' + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  /**
+   * 手动新建待办（spec A3–A4 / §5.2 todo:create）：载荷白名单归一化 → 入库 → 推送面板。
+   * 只收纯数据（零路径、零出网）；失败返回 { ok: false, error } 供渲染层 toast，表单与输入由渲染层保留。
+   * @param todo 渲染层经 IPC 传来的待办载荷
+   * @return 成功给出新条目 id；失败给出错误文案
+   */
+  _createTodo(todo: unknown): TodoCreateResult {
+    try {
+      const normalized = normalizeManualTodo(todo);
+      if (!normalized.ok) return { ok: false, error: normalized.error };
+      const item = this.monitor.createTodoItem(normalized.todo);
+      if (!item) return { ok: false, error: '待办数据非法' };
+      this.pushHistory();
+      return { ok: true, id: item.id };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      _modDiag('[TodoCreate] 新建待办异常: ' + message);
+      return { ok: false, error: message || '新建待办失败' };
+    }
+  }
+
   /** 自定义标签规则变更广播（托盘开关/管理面板保存共用，2026-10-11） */
   _broadcastTagRulesUpdated(): void {
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
@@ -4444,6 +4733,9 @@ window.__clipSenseBarHover = function (on) {
           this.triggerWindow.setAlwaysOnTop(true, process.platform === 'win32' ? 'screen-saver' : 'floating');
         } catch (_) { /* 降级：保留构造器 alwaysOnTop */ }
       }
+      // 待办到期提醒（2026-12-07）：睡眠唤醒后立即补扫一次（≤24h 错过的补发，spec C4）；
+      // 与被睡眠推迟的 5s 定时器叠加时靠 remindedFor 去重，不会重复弹
+      this._scanTodoReminders();
     });
     // Alt 残留自愈（2026-10-15 发现）：测试脚本/异常路径可能让物理 Alt 态残留
     // （S3 持续 active=true 但用户没按 Alt）→ 桌宠完全穿透不可交互。每 5s 复查
@@ -4518,6 +4810,14 @@ window.__clipSenseBarHover = function (on) {
     const restoredCount = this.monitor.loadFromStorage();
     if (restoredCount > 0) {
       console.log(`[Spike] 已从存储恢复 ${restoredCount} 条历史`);
+    }
+
+    // 待办到期提醒（2026-12-07）：历史恢复之后初始化（5s 扫描 + 睡眠唤醒补发）。
+    // try/catch 包住：提醒模块任何异常只落诊断，不得中断启动（spec §3-7）
+    try {
+      this._initTodoReminder();
+    } catch (err) {
+      _modDiag('[TodoReminder] 初始化失败（提醒功能停用，不影响启动）: ' + (err instanceof Error ? err.message : String(err)));
     }
 
     // 加密状态提示
@@ -4657,6 +4957,7 @@ app.on('before-quit', () => {
   }
   spikeApp.monitor.finalizeClear(); // 退出即落实清空：不让撤销窗口跨重启复活已清数据
   spikeApp.monitor.stop();
+  spikeApp._disposeTodoReminder(); // 待办到期提醒：停扫描器 + 销毁提醒窗（2026-12-07）
   if (spikeApp.edgeDetector) spikeApp.edgeDetector.stop();
   spikeApp._stopTrayMenuTopKeep();
   spikeApp._stopTriggerTopKeep();

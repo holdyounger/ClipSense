@@ -262,6 +262,25 @@ class EdgeDetector {
   }
 
   /**
+   * 面板位置夹紧（2026-12-10 高 DPI 唤出修复）：
+   * 旧逻辑只检查「左上角是否在工作区内」，被拖到屏幕下缘后面板底边可越界数百像素，
+   * 唤出后只剩一条可见，体感等同「面板没出来」。改为按整窗尺寸夹紧到工作区。
+   */
+  static clampToWorkArea(
+    x: number,
+    y: number,
+    wa: { x: number; y: number; width: number; height: number },
+    w: number,
+    h: number,
+  ): { x: number; y: number } {
+    const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+    return {
+      x: clamp(x, wa.x, Math.max(wa.x, wa.x + wa.width - w)),
+      y: clamp(y, wa.y, Math.max(wa.y, wa.y + wa.height - h)),
+    };
+  }
+
+  /**
    * 设置拖拽状态（拖拽期间暂停边缘检测）
    * @param {boolean} dragging
    */
@@ -626,20 +645,11 @@ class EdgeDetector {
       targetX = current.x;
       targetY = current.y;
     }
-    // 防御：残留的 _hiddenAtPos 若落在工作区外（异常中断残留），直接丢弃，
-    // 回退到拖拽位置/默认位置，避免窗口唤出到屏幕外。
+    // 隐藏位置/拖拽位置保留用户意图（靠近哪条边），但必须整窗落在当前工作区内。
+    // 旧逻辑只校验左上角，拖到屏幕下缘后每拍唤出都把大半个窗口放到屏外。
     if (this._hiddenAtPos) {
-      const wa = screen.getDisplayNearestPoint(this._hiddenAtPos).workArea;
-      const p = this._hiddenAtPos;
-      const inside = p.x >= wa.x - 40 && p.x <= wa.x + wa.width
-        && p.y >= wa.y - 10 && p.y <= wa.y + wa.height;
-      if (inside) {
-        targetX = p.x;
-        targetY = p.y;
-      } else {
-        console.log('[EdgeDetector] 丢弃工作区外的残留隐藏位置:', p);
-        this._hiddenAtPos = null;
-      }
+      targetX = this._hiddenAtPos.x;
+      targetY = this._hiddenAtPos.y;
     }
     if (targetX === undefined && this._lastDraggedPos) {
       targetX = this._lastDraggedPos.x;
@@ -649,6 +659,14 @@ class EdgeDetector {
       targetX = display!.workArea.x + width - windowWidth;
       targetY = display!.workArea.y;
     }
+    const clampedTarget = EdgeDetector.clampToWorkArea(
+      targetX, targetY!, display!.workArea, windowWidth, windowHeight,
+    );
+    if (clampedTarget.x !== targetX || clampedTarget.y !== targetY) {
+      console.log('[EdgeDetector] 唤出位置越界 → 夹紧到工作区:', { x: targetX, y: targetY }, '→', clampedTarget);
+    }
+    targetX = clampedTarget.x;
+    targetY = clampedTarget.y;
 
     if (this._showAnimationId) {
       clearTimeout(this._showAnimationId);
@@ -954,6 +972,21 @@ class EdgeDetector {
         width: stageWidth,
         height: triggerHeight,
       });
+      // 高 DPI 下 Electron 上报的 workArea 与窗口实际宽度可能存在小数/最小宽度偏差，
+      // 读回真实 bounds 把越出工作区的部分推回，避免热区被挤到屏外（实测右缘越界约 11px）。
+      const tb = this.triggerWindow.getBounds();
+      const overRight = tb.x + tb.width - (triggerDisplay.workArea.x + triggerDisplay.workAreaSize.width);
+      const overBottom = tb.y + tb.height - (triggerDisplay.workArea.y + triggerDisplay.workAreaSize.height);
+      if (overRight > 0 || overBottom > 0) {
+        const fixed = {
+          x: Math.round(tb.x - Math.max(0, overRight)),
+          y: Math.round(tb.y - Math.max(0, overBottom)),
+          width: tb.width,
+          height: tb.height,
+        };
+        console.log('[EdgeDetector] 触发条越界 → 夹紧:', tb, '→', fixed);
+        this.triggerWindow.setBounds(fixed);
+      }
       this.triggerWindow._edge = targetEdge;
       // 边样式（className/cavity 渐变方向/光珠锚点）统一走注入脚本的
       // __clipSenseBarApplyEdge（V0.5 真抽屉：单一来源，左右贴边同构）

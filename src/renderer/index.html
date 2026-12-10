@@ -166,6 +166,8 @@
             <span class="todo-field-label">截止时间</span>
             <span class="todo-due-chip" id="todoDueChip"></span>
             <button class="todo-due-clear" id="todoDueClear" type="button" title="移除识别到的时间">移除</button>
+            <!-- 到时间通知（2026-12-07 spec B3）：随本行显隐，每次重新识别时间/切换行选择重置为勾选 -->
+            <label class="todo-notify-pick" id="todoNotifyPick" for="todoNotifyCheck"><input type="checkbox" id="todoNotifyCheck">到时间通知</label>
           </div>
           <div class="todo-multi-row" id="todoMultiRow" hidden>
             <span class="todo-field-label">多行清单</span>

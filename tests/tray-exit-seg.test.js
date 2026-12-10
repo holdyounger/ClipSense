@@ -1,13 +1,16 @@
 /**
- * tray-exit-seg.test.js - 退出键常驻段条 #seg（2026-11-30 小M）
+ * tray-exit-seg.test.js - 退出入口唯一化（2026-12-10）
  *
- * 背景：段位形态下「退出」曾是独立导航段，点段条换页后还要再点内容区退出行，
- * 两步操作违反直觉。现改为 #seg 末端的直接动作键：无 confirm 时点一下回传原 action 并关窗，
- * 不参与 ←→ 导航与 active/preview 两态；菜单层退出行保留为第二入口。
- * 2026-12-02 退出确认统一：带 confirm 时点退出键不再「首次变红、二次退出」，而是切到菜单层，
- * 把退出行换成就地确认条（显示主进程下发的完整告警），确认后才回传令牌并关窗。
+ * 背景演变：
+ *   - 11-30 小M：退出从独立导航段改为段条末端动作键，菜单层退出行保留为第二入口 →
+ *     打开托盘菜单即见两个「退出」（段条常驻键 + 菜单层退出行）。
+ *   - 2026-12-10：用户反馈「托盘菜单有两个退出」，拍板只留菜单层退出行。
+ *     段条退出键及其 has-exit 布局/CSS 全部移除；段条回归纯导航；
+ *     菜单层退出行是唯一入口，confirm 由该行的就地确认条承载。
  *
- * 覆盖：① 源码/产物静态守卫；② vm 真跑 dist 渲染层脚本，验证段条装配与点击链路。
+ * 覆盖：① 源码/产物静态守卫（无 tm-exit / has-exit，保留 appendExit + confirm 链）；
+ *      ② vm 真跑 dist 渲染层脚本，验证段条无退出键、菜单层有唯一退出行、
+ *         点击退出行走就地确认并带令牌回传。
  */
 'use strict';
 
@@ -119,72 +122,66 @@ function payload(withExit, withConfirm) {
   return { items, pinned: 0.6, passthrough: 0.5, themeColor: null };
 }
 
-describe('退出键常驻 #seg', () => {
-  test('源码与产物静态守卫：动作键 + 原 action + 关窗 + 导航隔离', () => {
+describe('退出入口唯一化：只在菜单层保留退出行', () => {
+  test('源码与产物静态守卫：无段条退出键/has-exit，保留菜单层退出行与 confirm 链', () => {
     for (const p of ['src/renderer/tray-menu.html', 'dist/renderer/tray-menu.html']) {
       const html = read(p);
-      assert.match(html, /className = 'tm-exit'/, p + ' 应有独立退出键');
-      assert.match(html, /ipcRenderer\.send\('tray-menu:action', exitNode\.action, undefined, true\)/, p + ' 复用原 action 且带确认令牌');
-      // 2026-12-02 退出确认统一：段条键不再自带「再点一次」确认，带 confirm 时切到菜单层走退出行 的就地确认条
-      assert.match(html, /if \(exitNode\.confirm\) \{[\s\S]{0,600}?select\('menu', true\);[\s\S]{0,500}?showRowConfirm\(exitRow/,
-        p + ' 退出键带 confirm 时走菜单层就地确认条');
-      assert.doesNotMatch(html, /exitArmed|exitArmTimer|tm-exit\.confirm-armed/, p + ' 段条键的 armed 待确认态应删除');
-      assert.match(html, /seg\.classList\.add\('has-exit'\)/, p + ' 六键布局适配');
-      // 退出键不进 segBtns：buildSegBar 的导航 push 在 exitNode 分支之前，且分支内无 push
-      const block = html.match(/const exitNode = \(m\.tail \|\| \[\]\)\[0\];[\s\S]*?syncSegStates\(\);/);
-      assert.ok(block, p + ' 退出键分支存在');
-      assert.ok(!/segBtns\.push/.test(block[0]), p + ' 退出键不得进入 ←→ 导航表');
+      // 剥离注释再断言代码层引用（注释里会说明「已移除 has-exit」等历史，不能算残留）
+      const code = html.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      // 段条退出键彻底移除
+      assert.doesNotMatch(code, /className = 'tm-exit'/, p + ' 不得再有段条退出键');
+      assert.doesNotMatch(code, /has-exit/, p + ' 不得再有 has-exit 布局类');
+      assert.doesNotMatch(code, /exitNode/, p + ' 不得再有 exitNode 段条分支');
+      assert.doesNotMatch(code, /exitArmed|exitArmTimer/, p + ' 不得有旧 armed 待确认态');
+      // 菜单层退出行仍在
+      assert.match(html, /function appendExit\(el\)/, p + ' 须保留菜单层退出行');
+      assert.match(html, /model\.tail\.forEach/, p + ' 退出行须从 tail 渲染');
+      // confirm 链仍在（就地确认条 + 带令牌回传）
+      assert.match(html, /function showRowConfirm\(row, node, restoreNodes, checkedArg\)/, p + ' 须保留就地确认条');
+      assert.match(html, /ipcRenderer\.send\('tray-menu:action', node\.action, checkedArg, true\)/, p + ' 确认后须带令牌回传');
     }
   });
 
-  test('init 后在 #seg 末端装配退出键：label/icon/class/布局标记', () => {
-    const { api, seg } = load();
-    api.render(payload(true));
-    const buttons = seg.children;
-    assert.strictEqual(buttons.length, 3, '菜单段 + 界面段 + 退出键');
-    const exit = buttons[buttons.length - 1];
-    assert.strictEqual(exit.className, 'tm-exit');
-    assert.strictEqual(exit.title, '退出');
-    assert.ok(exit.children[0].innerHTML.includes('<path d="M18.36'), 'power 图标');
-    assert.strictEqual(exit.children[1].textContent, '退出');
-    assert.strictEqual(seg.classList.contains('has-exit'), true);
-    assert.strictEqual(api.segBtns().length, 2, '退出键不参与导航状态');
+  test('render 后 #seg 只有导航段，无退出键；菜单层有唯一退出行', () => {
+    const { api, seg, view } = load();
+    api.render(payload(true, true));
+    const exitBtns = seg.children.filter((c) => c.className === 'tm-exit');
+    assert.equal(exitBtns.length, 0, '段条不得有 tm-exit 退出键');
+    assert.equal(seg.classList.contains('has-exit'), false, '段条不得带 has-exit');
+    // 菜单层默认锁定，退出行应恰好一条
+    const exitRows = view.children.filter((c) => c._menuNode && c._menuNode.action === 'act_exit');
+    assert.equal(exitRows.length, 1, '菜单层应有且仅有一条退出行');
+    assert.equal(exitRows[0].children[1].textContent, '退出', '退出行文案');
   });
 
-  test('点击退出键（带 confirm）：切到菜单层，退出行进入就地确认；确认才带令牌回传并关窗', () => {
-    // 2026-12-02 退出确认统一：不再「首次变红、二次退出」，改走菜单层退出行 的就地确认条
-    //（显示主进程下发的完整告警）
-    const { api, sent, seg, view } = load();
+  test('菜单层退出行（带 confirm）：点击进就地确认；确认才带令牌回传并关窗', () => {
+    const { api, sent, view } = load();
     api.render(payload(true, true));
-    api.select('window', true); // 先离开菜单层，验证退出键会把视图带回菜单层
-    const exit = seg.children[seg.children.length - 1];
-    exit.dispatch('click', { stopPropagation() {} });
-    assert.strictEqual(sent.filter((c) => c[0] === 'tray-menu:action').length, 0, '点击退出键不得直接退出');
-    assert.strictEqual(exit.classList.contains('confirm-armed'), false, '退出键不再有待确认态');
-    assert.strictEqual(exit.children[1].textContent, '退出', '退出键文案不变');
-    assert.strictEqual(api.pinnedKey(), 'menu', '应切到菜单层');
     const row = view.children.find((c) => c._menuNode && c._menuNode.action === 'act_exit');
     assert.ok(row, '菜单层应有退出行');
-    assert.strictEqual(row.classList.contains('confirming'), true, '退出行应已换成确认条');
+    row.dispatch('click', { stopPropagation() {} });
+    assert.equal(sent.filter((c) => c[0] === 'tray-menu:action').length, 0, '点击退出行不得直接退出');
+    assert.equal(row.classList.contains('confirming'), true, '退出行应已换成确认条');
     assert.deepStrictEqual(row.children[0].children.slice(0, 2).map((c) => c.textContent), ['退出？', '将退出'],
       '确认条显示主进程下发的标题与告警');
     row.children[0].children[2].children[1].dispatch('click', { stopPropagation() {} }); // 确认退出
     assert.deepStrictEqual(sent.find((c) => c[0] === 'tray-menu:action'), ['tray-menu:action', 'act_exit', undefined, true]);
   });
 
-  test('点击退出键（无 confirm 精简载荷）：单击直接回传，兼容旧载荷', () => {
-    const { api, sent, seg } = load();
+  test('菜单层退出行（无 confirm 精简载荷）：单击直接回传并关窗', () => {
+    const { api, sent, view } = load();
     api.render(payload(true, false));
-    const exit = seg.children[seg.children.length - 1];
-    exit.dispatch('click', { stopPropagation() {} });
-    assert.deepStrictEqual(sent.find((c) => c[0] === 'tray-menu:action'), ['tray-menu:action', 'act_exit', undefined, true]);
+    const row = view.children.find((c) => c._menuNode && c._menuNode.action === 'act_exit');
+    assert.ok(row, '菜单层应有退出行');
+    row.dispatch('click', { stopPropagation() {} });
+    assert.deepStrictEqual(sent.find((c) => c[0] === 'tray-menu:action'), ['tray-menu:action', 'act_exit', undefined]);
   });
 
-  test('无退出项时不装配动作键（兼容精简载荷/门控隐藏）', () => {
-    const { api, seg } = load();
+  test('无退出项时菜单层不渲染退出行（兼容精简载荷/门控隐藏）', () => {
+    const { api, seg, view } = load();
     api.render(payload(false));
-    assert.strictEqual(seg.children.length, 2);
-    assert.strictEqual(seg.children.some((c) => c.className === 'tm-exit'), false);
-    assert.strictEqual(seg.classList.contains('has-exit'), false);
+    assert.equal(seg.children.some((c) => c.className === 'tm-exit'), false);
+    const exitRows = view.children.filter((c) => c._menuNode && c._menuNode.action === 'act_exit');
+    assert.equal(exitRows.length, 0, '无退出项时菜单层不得有退出行');
   });
 });

@@ -6,8 +6,8 @@
      可点项带 action id，点击经 tray-menu:action 回传主进程查表执行原 click 逻辑（零重写）。
      2026-11-27 D 形态分段控件（小M 拍板，archive/托盘菜单D形态-2026-11-30/原始demo/tray-menu-ux-demos.html demoD 验收后实装）：
      一二级交互改为分段控件切层 —— 卡片单列 flex column（内容区 view 在上、分段条 seg 钉底），
-     段条 5 段（菜单/透明度/界面/桌宠/系统）+ 退出动作键（11-30 小M：点即退出，非导航层；带 confirm 的
-     退出改为切到菜单层、由退出行走就地确认条后回传，2026-12-02 收尾 F3 更新为现状描述）；悬停 300ms 预览（previewKey，不锁定）、
+     段条 4 段纯导航（菜单/透明度/界面/桌宠）；退出唯一入口在「菜单」层底部退出行
+     （2026-12-10 移除段条退出键，此前段条键 + 菜单层退出行两个入口并存）；悬停 300ms 预览（previewKey，不锁定）、
      进入内容区升格锁定（previewKey→pinnedKey）、离开 250ms 回弹锁定层、点击直接锁定；
      键盘 ←→ 循环切层锁定 + 焦点跟随、Esc 任何层直接关窗。
      窗口仍底边锚定托盘（主进程 _computeTrayPopupRect 不改）→ 段条屏幕位置恒定；
@@ -126,8 +126,8 @@
   .tm-seg {
     order: 2; flex: 0 0 auto;
     /* 11-28 截图实证：固定 5 列 grid 挤到换行；改 auto-fit 自适应段数。
-       11-30 小M「退出段不搞笑」：退出不再占导航段位，改为段条末端的直接动作键
-       （菜单/透明度/界面/桌宠/系统 5 段 + 退出键）；auto-fit 保留供未来加段自适应。 */
+       11-30 退出不再占导航段位；2026-12-10 段条退出键也移除，退出唯一入口在菜单层
+       退出行。段条回归纯导航（菜单/透明度/界面/桌宠），auto-fit 供未来加段自适应。 */
     display: grid; grid-template-columns: repeat(auto-fit, minmax(30px, 1fr)); gap: 2px;
     /* 4px 网格（2026-12-02 unslop V1）：分隔线上下各 4px，横向 padding 归零让段键
        与卡片内容区左右缘对齐（下方按钮自身 padding 给可点区）。 */
@@ -154,20 +154,9 @@
   /* 层级靠浅底 + 主题色表达（2026-12-02 unslop V2），不再叠 600 字重 */
   .tm-seg button.active { background: var(--accent-soft); color: var(--brand); font-weight: 500; }
   .tm-seg button.preview { box-shadow: inset 0 0 0 1.5px var(--brand); color: var(--brand); }
-  /* 11-30 小M「退出按钮可以添加到 #seg 中」：退出是常驻动作键（不是导航层），
-     点一下直达 action，不做「切到退出层 → 再点退出行」两步。6 键并列时 38px 下限
-     会触发横向滚动把退出键藏到视口外，故 has-exit 时降到 32px/min-width:0，
-     254px 卡宽下每键约 36px，仍满足 14px 图标 + 10px 文字的可点区。 */
-  .tm-seg.has-exit { grid-template-columns: repeat(auto-fit, minmax(26px, 1fr)); }
-  .tm-seg.has-exit button { min-width: 0; }
-  .tm-seg button.tm-exit { position: relative; }
-  .tm-seg button.tm-exit::before {
-    content: ''; position: absolute; left: -2px; top: 6px; bottom: 6px;
-    width: 1px; background: var(--line);
-  }
-  .tm-seg button.tm-exit:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); }
-  /* 退出键的待确认态样式已删除（2026-12-02）：退出确认统一走菜单层退出行 的就地确认条
-     就地确认条（主进程下发的完整告警 + 取消 / 确认退出），段条键不再自带「再点一次」确认。 */
+  /* 段条退出键及其 has-exit 布局适配已移除（2026-12-10 退出入口唯一化）：
+     退出只在菜单层底部退出行，confirm 走该行的就地确认条（主进程下发的完整告警 +
+     取消 / 确认退出），不再有段条动作键。 */
   /* ⑤ 键盘焦点环（unslop：可见焦点环给键盘用户），段条与内容区行同口径品牌色 */
   .tm-seg button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
   .tm-view :focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; border-radius: 4px; }
@@ -833,7 +822,7 @@
 
   // 聚合编排（2026-11-16）：把主进程下发的扁平菜单编排成「常驻项 + 折叠分组」。
   // 高频项常驻菜单层，其余按语义归入 4 组（D 形态下每组 = 段条的一段）；
-  // 两条透明度滑块合并进「透明度」段；「退出」单独成段（⑧退出行只在菜单层 + 独立段）。
+  // 两条透明度滑块合并进「透明度」段；「退出」归入 tail，只在菜单层底部渲染唯一退出行。
   // 未识别项兜底进「更多」段，绝不丢项；visible 门控已在主进程序列化阶段生效。
   const TOP_LABELS = ['显示/隐藏', '固定窗口'];
   const TAIL_LABELS = ['退出'];
@@ -898,12 +887,11 @@
     return { front: front, groups: groups, tail: tail, rest: rest };
   }
 
-  // ===== 段条定义（⑦）：菜单 + 4 分组 + 退出 +（有兜底项时）更多 =====
+  // ===== 段条定义（⑦）：菜单 + 4 分组 +（有兜底项时）更多；退出不在此列 =====
   // 「窗口与界面」段条显示缩写「界面」（demoD 口径）；title 保留全称供 tooltip。
   function segments(m) {
-    // 11-30 小M「退出的子菜单还是退出，不搞笑吗」：段条是导航，「退出」作段位会变成
-    // 「点段条换页 → 再点内容区退出」两步操作，违反直觉。段位回归纯导航
-    // （菜单/透明度/界面/桌宠/系统 5 段）；退出改为段条末端的直接动作键（buildSegBar）。
+    // 段条是纯导航（菜单/透明度/界面/桌宠 4 段 + 有兜底项时「更多」）。「退出」不作段位，
+    // 唯一入口在菜单层底部退出行（2026-12-10 移除段条动作键，消除两个「退出」并存）。
     // 11-30 小M「文本与 ToolTip 逻辑重复」：title 仅在能补充 label 之外的信息时才设——
     // 「界面」是「窗口与界面」的缩写，title 给全名；其余段 title 与 label 同文，不设
     // （unslop 文案纪律：无冗余；悬停弹出与按钮文字相同的气泡是纯噪音）。
@@ -1480,7 +1468,6 @@
   // ===== 段条构建（④⑤⑥⑦）：5-7 段 icon+label 纵排，悬停预览/点击锁定/键盘可达 =====
   function buildSegBar(m) {
     seg.innerHTML = '';
-    seg.classList.remove('has-exit');
     segBtns = [];
     segments(m).forEach(function (t) {
       const b = document.createElement('button');
@@ -1539,65 +1526,9 @@
       segBtns.push({ b: b, key: t.key });
       seg.appendChild(b);
     });
-    // 退出键（11-30 小M）：段条末端常驻，复用主进程下发的 tail action；
-    // 不进 segBtns —— ←→ 只遍历导航段，active/preview 两态也不落到动作键上。
-    // 菜单层退出行保留，两者共用同一个 action，点击都走 requestClose 关窗。
-    const exitNode = (m.tail || [])[0];
-    if (exitNode) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'tm-exit';
-      b.title = exitNode.label || '退出';
-      const ic = document.createElement('span');
-      ic.className = 'g-ico';
-      ic.innerHTML = GROUP_ICONS.power;
-      const lb = document.createElement('span');
-      lb.textContent = exitNode.label || '退出';
-      b.appendChild(ic); b.appendChild(lb);
-      // 移入退出键即取消悬停预览，避免误锁一个从未真正看过的层
-      b.addEventListener('mouseenter', function () {
-        clearTimeout(hoverTimer);
-        // 预览层滞留（2026-12-02）：此前只清定时器不清 previewKey，鼠标从预览段移到退出键后
-        // 内容区一直停在预览层。有预览层才清并回弹到锁定层；没有预览层不重绘（否则会把正在
-        // 操作的层重建，与段条 mouseleave 同口径）。
-        if (previewKey) {
-          previewKey = null;
-          select(pinnedKey, false);
-          syncSegStates();
-        }
-      });
-      b.addEventListener('click', function (e) {
-        if (e && e.stopPropagation) e.stopPropagation();
-        if (closing) return;
-        clearTimeout(hoverTimer);
-        previewKey = null;
-        if (exitNode.confirm) {
-          // 退出确认统一（2026-12-02）：此前段条键自带「首次点变红显示确认退出？、5 秒内再点
-          // 才退出」，从不显示主进程下发的完整告警（退出会永久删除 60 秒撤销窗口内待恢复的
-          // 历史）。改为切到菜单层，把退出行换成与菜单层退出行相同的就地确认条（标题 / 告警 /
-          // 取消 / 确认退出）；确认后才在确认条里回传 action + 令牌并关窗。无 confirm 配置的
-          // 精简载荷维持直接回传。
-          pinnedKey = 'menu';
-          select('menu', true);
-          syncSegStates();
-          const exitRow = collectRows(view).filter(function (r) {
-            return r._menuNode && (r._menuNode === exitNode || r._menuNode.action === exitNode.action);
-          })[0];
-          // 找不到退出行时不回传：破坏性动作宁可让用户再点一次菜单层退出行，也不绕过确认
-          if (exitRow) showRowConfirm(exitRow, exitRow._menuNode || exitNode, Array.prototype.slice.call(exitRow.children));
-          return;
-        }
-        ipcRenderer.send('tray-menu:action', exitNode.action, undefined, true);
-        requestClose();
-      });
-      b.addEventListener('keydown', function (e) {
-        if (e.key !== 'Escape') return;
-        clearTimeout(hoverTimer); previewKey = null;
-        requestClose();
-      });
-      seg.appendChild(b);
-      seg.classList.add('has-exit');
-    }
+    // 退出入口唯一化（2026-12-10）：段条不再放退出动作键，退出只在「菜单」层底部的
+    // 退出行（appendExit）。此前段条常驻键 + 菜单层退出行两个入口并存，打开即见两个「退出」。
+    // 段条回归纯导航（←→ 只遍历导航段），破坏性动作统一由菜单层退出行的就地确认条承载。
     syncSegStates();
   }
 
@@ -1637,12 +1568,12 @@
     return f;
   }
 
-  // ⑧ 退出行只在菜单层/退出段：分隔线 + power 图标行（demoD 口径），点击回传 action
+  // ⑧ 退出行只在菜单层：分隔线 + power 图标行（demoD 口径），点击回传 action
   function appendExit(el) {
     const s = document.createElement('div');
     s.className = 'sep';
-    // 11-30 小M：段位已改为纯导航，退出动作键常驻 #seg；菜单层退出行保留为第二入口，
-    // 两者共用同一 action。sep 顶部 margin 让退出行与其他层首项的视觉留白一致，保留默认。
+    // 2026-12-10 退出入口唯一化：段条退出键已移除，菜单层退出行是唯一退出入口。
+    // sep 顶部 margin 让退出行与其他层首项的视觉留白一致，保留默认。
     el.appendChild(s);
     model.tail.forEach(function (n) {
       const row = document.createElement('div');

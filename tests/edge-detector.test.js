@@ -326,3 +326,32 @@ describe('Alt 穿透仅响应面板内（2026-11-26）', () => {
     } finally { cleanup(det); }
   });
 });
+
+// ==================== clampToWorkArea（2026-12-10 高 DPI 唤出修复） ====================
+
+describe('clampToWorkArea：整窗落在工作区内', () => {
+  const wa = { x: 0, y: 0, width: 1463, height: 914 };
+  const w = 340;
+  const h = 550;
+
+  test('拖到屏幕下缘的面板位置 → y 被夹紧到 workArea 底部之上', () => {
+    const got = EdgeDetector.clampToWorkArea(1031, 752, wa, w, h);
+    assert.deepStrictEqual(got, { x: 1031, y: 364 });
+  });
+
+  test('负坐标/左上角越界 → 夹紧到工作区原点', () => {
+    const got = EdgeDetector.clampToWorkArea(-30, -80, wa, w, h);
+    assert.deepStrictEqual(got, { x: 0, y: 0 });
+  });
+
+  test('工作区比面板还小 → 不产生负坐标', () => {
+    const tiny = { x: 10, y: 20, width: 200, height: 300 };
+    const got = EdgeDetector.clampToWorkArea(500, 500, tiny, w, h);
+    assert.deepStrictEqual(got, { x: 10, y: 20 });
+  });
+
+  test('正常位置原样保留（右/下边界恰好贴合不算越界）', () => {
+    const got = EdgeDetector.clampToWorkArea(1123, 364, wa, w, h);
+    assert.deepStrictEqual(got, { x: 1123, y: 364 });
+  });
+});

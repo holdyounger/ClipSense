@@ -264,17 +264,17 @@ describe('buildRestartScript 安装后自动重启', () => {
   });
 });
 
-// ==================== N. NSIS customInstall 自动启动（取代应用侧重启脚本） ====================
+// ==================== N. 升级决定权归用户（2026-12-02 去静默/去自动启动） ====================
 
-describe('installer.nsh 静默升级自动启动（取代 buildRestartScript）', () => {
+describe('升级由用户决定：无 /S 静默、无装后自动启动', () => {
   const ROOT = path.join(__dirname, '..');
   const readRoot = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-  test('N1 installer.nsh：customInstall 宏存在，静默升级（isUpdated）拉起新版本', () => {
+  test('N1 installer.nsh：customInstall 宏保留作挂载点，但不再自动启动新版本', () => {
     const nsh = readRoot('build/installer.nsh');
-    assert.match(nsh, /!macro\s+customInstall/, 'customInstall 宏定义');
-    assert.match(nsh, /\$\{ifNot\}\s*\$\{isUpdated\}/, '交互式安装守卫（不双开）');
-    assert.match(nsh, /Exec ['"]{2}\$INSTDIR\\ClipSense\.exe['"]{2}/, '静默升级后启动新版本（单引号+双引号包裹）');
+    assert.match(nsh, /!macro\s+customInstall/, 'customInstall 宏定义（electron-builder 挂载点）');
+    assert.doesNotMatch(nsh, /Exec\s+['"]{2}\$INSTDIR\\ClipSense\.exe['"]{2}/, '不得自动 Exec 启动新版本');
+    assert.doesNotMatch(nsh, /\$\{ifNot\}\s*\$\{isUpdated\}/, '旧的静默自动启动守卫应移除');
   });
 
   test('N2 package.json：build.nsis.include 挂载 installer.nsh（CI 构建必须读到）', () => {
@@ -287,5 +287,16 @@ describe('installer.nsh 静默升级自动启动（取代 buildRestartScript）'
     assert.ok(!src.includes('clipsense-restart.cmd'), '不写 restart 脚本文件');
     assert.ok(!src.includes("spawn('cmd.exe'"), '不再 spawn cmd 轮询');
     assert.ok(typeof updater.buildRestartScript === 'function', '兼容导出仍在');
+  });
+
+  test('N4 installUpdate：去掉 /S 静默参数，安装向导可见（交由用户决定）', () => {
+    const src = readRoot('src/main/updater.ts');
+    const at = src.indexOf('export function installUpdate(');
+    const body = src.slice(at, at + 1800);
+    assert.match(body, /spawn\(filePath,\s*\[\]/, '不再传 /S 等静默参数');
+    assert.doesNotMatch(body, /\['\/S'\]/, '不得残留 /S 静默安装参数');
+    assert.match(body, /windowsHide:\s*false/, '交互向导需可见');
+    // 仍主动退出应用确保 exe 可被覆盖，但不再安排装后自动启动
+    assert.match(body, /app\.quit\(\)/, '拉起安装器后退出以释放 exe 占用');
   });
 });

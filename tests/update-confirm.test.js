@@ -41,10 +41,13 @@ describe('检查更新不静默安装（静态守卫）', () => {
     assert.match(doInstall, /ipcRenderer\.invoke\('update-install'/, '确认通过才调用安装 IPC');
   });
 
-  test('提供「稍后再说」退出按钮，无自动安装误导文案', () => {
+  test('提供「稍后再说」退出按钮，文案不含自动安装/自动启动误导（2026-12-02）', () => {
     const html = read('src/renderer/update-window.html');
-    assert.match(html, /安装并重启/);
+    assert.match(html, /打开安装向导/, '按钮改为打开安装向导，决定权交用户');
     assert.match(html, /稍后再说/);
+    assert.match(html, /是否安装由你在向导中决定/, '二次确认明确由用户决定');
+    assert.doesNotMatch(html, /安装并重启/, '不得残留自动重启误导');
+    assert.doesNotMatch(html, /替换为新版本后自动重启/, '不得残留自动重启误导');
     const dist = read('dist/main/index.js');
     assert.ok(!/完成后将自动安装并重启/.test(dist), '不应再提示自动安装');
   });

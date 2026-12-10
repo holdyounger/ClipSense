@@ -62,11 +62,12 @@ describe('F3 过时注释改为现状', () => {
     absent(doc, /三处调试 DevTools 任一存活/, '不应再写「三处」');
   });
 
-  test('F3-2 tray-menu.html 文件头：退出动作键描述含 confirm 走行内确认条的现状', () => {
+  test('F3-2 tray-menu.html 文件头：退出唯一入口在菜单层退出行（段条键已移除）', () => {
     const head = HTML.slice(0, HTML.indexOf('<html'));
-    present(head, /带 confirm 的/, '文件头应描述带 confirm 的现状');
-    present(head, /就地确认条/, '文件头应提到菜单层行内确认条');
-    absent(head, /点即退出，非导航层）；/, '旧的「点即退出」单句描述应已更新');
+    // 2026-12-10 退出入口唯一化：文件头描述改为「退出唯一入口在菜单层底部退出行」
+    present(head, /退出唯一入口在「菜单」层底部退出行/, '文件头应描述退出唯一入口在菜单层');
+    present(head, /2026-12-10 移除段条退出键/, '文件头应说明段条退出键已移除');
+    absent(head, /退出动作键（11-30 小M：点即退出/, '旧的「段条退出动作键」描述应已删除');
   });
 });
 
@@ -120,12 +121,14 @@ describe('F7 返回行「← 回到哪一层」（实现特征守卫）', () => 
 });
 
 describe('F10 核对项（应为已修 / 零残留）', () => {
-  test('F10-1 退出键 mouseenter：清 previewKey 并回弹锁定层（select(pinnedKey)）', () => {
-    const i = HTML.indexOf("'tm-exit'");
-    assert.ok(i >= 0, '应有退出键构建');
-    const block = HTML.slice(i, HTML.indexOf("'keydown'", i));
-    assert.match(block, /mouseenter[\s\S]{0,400}if \(previewKey\) \{\s*previewKey = null;\s*select\(pinnedKey, false\);\s*syncSegStates\(\);/,
-      '移入退出键清预览并回弹（有预览层才重绘）');
+  test('F10-1 退出入口唯一化：段条无退出键，菜单层退出行走就地确认', () => {
+    // 2026-12-10：F10 原守卫「退出键 mouseenter 清预览」针对已删除的段条动作键。
+    // 设计改为退出唯一入口在菜单层退出行，守卫点退出行走就地确认条即可。
+    const code = HTML.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.doesNotMatch(code, /'tm-exit'/, '段条不得再有退出键构建');
+    assert.match(code, /function appendExit\(el\)/, '菜单层退出行须保留');
+    assert.match(code, /showRowConfirm\(row, n, Array\.prototype\.slice\.call\(row\.children\)\)/,
+      '退出行点击须走就地确认条');
   });
 
   test('F10-2 全文件无对 HTMLCollection 直接 forEach 的写法', () => {

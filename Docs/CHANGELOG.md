@@ -5,7 +5,10 @@
 > [GitHub Releases](https://github.com/holdyounger/ClipSense/releases)。
 
 ---
-## Unreleased（2026-12-01 后续修复）
+## v1.0.28（2026-12-10）—— 待办提醒、类型筛选与交互修复批次
+
+本期汇总 12-01 以来全部未发布改动：待办手动添加与到期提醒、类型快捷筛选、
+更新安装交互化、检查更新独立窗口，以及双击粘贴链路与今日两项交互冲突修复。
 
 - **【真根因】双击粘贴三轮失效 = koffi 原生绑定缺失**：`userData/modifier-passthrough-diag.log` 铁证——恢复绑定前每次 capture 都是 `error:Cannot find module './win32_x64/koffi.node'`，随后 `[Paste] no-target fgNow=0 tracked=0 zBelow=0`。`@koromix/koffi-win32-x64` 是可选依赖，其 `win32_x64/koffi.node` 被误删/未安装后，NOACTIVATE 切换、前台目标捕获、Ctrl+V 注入（pasteTo=not-bound）全部静默失败，而告警只在不可见的 console.warn——前三轮全在"焦点切换"上打补丁，方向错误。
   - 已恢复 dev 环境缺失的 `koffi.node`（从打包产物 app.asar.unpacked 复制，同为 3.3.8）。
@@ -54,6 +57,23 @@
   - 「Z 序优先」回归保持已回滚状态：`fgNow > tracked > Z 序兜底`。
 - `tests/paste-target.test.js` 新增/改写 2 条（切窗轮询 + self-process 不覆盖）；目标相关测试 19/19 通过。`tsc --noEmit` / `build:ts` 通过。
 - 全量 1147 条中 2 条失败为机器负载抖动（edge-detector prepare 970ms、tag-utils 性能冒烟），单独复跑均全绿，与本轮无关。
+
+### 新功能
+
+- **待办手动添加与到期提醒（2026-12-07）**：待办视图顶部常驻「＋ 新建待办」，标题 / 优先级 / 截止时间 / 到时间通知一表录入；手动待办以 `origin:'manual'` 复用加密主 JSON 持久化，只在待办视图可见，不进剪贴板列表、不参与粘贴 / 语义识别 / 内容去重 / LRU 裁剪。截止时间可解析时「到时间通知」默认勾选、不可解析置灰，待办行加 🔔 标记，转待办确认卡片同口径。主进程每 5 秒扫描未完成待办：到点弹 ClipSense 自绘提醒窗（跟随主题强调色、不抢键盘焦点、8 秒自动收起、悬停暂停），支持「查看 / 完成 / 稍后 10 分钟」；同一生效时间点只提醒一次，重启不重弹，24 小时内错过补发，敏感标签标题脱敏，多条到期排队展示
+- **类型快捷筛选（2026-12-07）**：命令带新增「图片」直达按钮，筛选浮层新增「全部 / 文本 / 图片 / 文件 / 富文本」五类 chip，两处是同一状态的两个视图、任一切换另一处同步。类型 × 标签 × 搜索词取交集；置顶条目不再无条件豁免——符合筛选才显示且仍留在「📌 已置顶」分区。一并修掉同根状态反馈缺陷：筛选空态改为「没有符合筛选的条目」+ 清除筛选按钮、筛选态 header 显示 `x / N 条`、普通区空但置顶区有命中时追加提示、所有新增文案走 i18n、chip 补 `aria-pressed`
+- **更新安装改为交互向导（2026-12-02）**：`installUpdate()` 去掉 NSIS `/S` 静默参数，改显交互安装向导；`build/installer.nsh` 的 `customInstall` 不再 `Exec` 拉起新版本。是否升级、装完何时启动完全交给用户决定
+
+### 修复
+
+- **双击输入与图片预览冲突（2026-12-10）**：图片 / 文件预览用「单击延迟 250ms + dblclick 取消」模式，但第二击直接把新定时器赋给 `_lightboxTimer` / `_openFileTimer`，覆盖第一击引用却没清理，dblclick 只能清掉最后一个——孤儿定时器 250ms 后照样弹大图 / Explorer，与双击粘贴冲突。三处 click handler 统一改为：设新 timer 前先 `clearTimeout` 旧 timer、`e.detail >= 2` 直接 early return；图片额外记录 `_lightboxOpenedAt`，慢速双击（间隔 > 250ms）时第二击补调 `closeLightbox()`。单击看大图 / 定位文件的入口保留
+- **托盘退出单入口（2026-12-10）**：删除段条末端常驻退出键（`tm-exit` / `has-exit` 布局）及其 mouseenter / Esc / 就地确认逻辑，退出唯一入口回归菜单层退出行；原行的完整告警确认条与令牌回传不变。4 个历史契约测试同步适配单入口语义
+
+### 验证
+
+- `npx tsc --noEmit` / `npm run build:ts` 通过（copy-assets 同步 41 个静态资源）
+- 全量 `npm test` 1930 项：1929 通过 / 1 失败——`tests/edge-detector.test.js` 的「prepare 硬超时」墙钟断言（全量并发下 1928ms），单独跑该文件 22/22 全绿，属既有负载抖动，与本期改动无关
+- 本期新增回归：双击预览冲突 7 例、托盘单入口 5 例；托盘系列 180/180 全绿
 
 ---
 ## v1.0.27（2026-12-01）—— 剪贴板转 Todo、托盘收窄与发布链修复批次
