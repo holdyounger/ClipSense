@@ -87,6 +87,79 @@ describe('todo-utils 解析（D3 纯本地规则）', () => {
     assert.strictEqual(utils.isAutoCandidate({ tags: ['meeting'], type: 'image' }), false);
   });
 
+  test('自动识别：确定性时间词即使未打标签也提示（明天中午提醒我）', () => {
+    const cases = [
+      '明天中午提醒我去洗牙',
+      '明天记得带伞',
+      '周五下午3点开会',
+      '3点前交报告',
+    ];
+    for (const text of cases) {
+      assert.strictEqual(utils.isAutoCandidate({ text, type: 'text' }), true,
+        `${text} 应命中确定性时间词提示`);
+    }
+  });
+
+  test('自动识别：裸日期叙事句不提示（避免误报）', () => {
+    assert.strictEqual(utils.isAutoCandidate({ text: '明天会下雨', type: 'text' }), false);
+    assert.strictEqual(utils.isAutoCandidate({ text: '今天天气不错', type: 'text' }), false);
+    assert.strictEqual(utils.isAutoCandidate({ text: '修复登录页报错', type: 'text' }), false);
+  });
+
+  test('自动识别：结构化日志/TSV 的时间戳不提示（10:43:27 不是待办钟点）', () => {
+    const cases = [
+      '1\t2026-12-02 10:43:27\tserver\thi.action:audit||hi.cwd:C:\\xampp||hi.method:mysqli_query||hi.syn:0\t10.19.1.63\t0\t40',
+      '2026-12-02 10:43:27 INFO [httpd] SELECT id, name FROM vuln WHERE id = 1',
+      'ts=2026-12-02T10:43:27Z level=INFO method=mysqli_query path=/phptest2/005.php',
+    ];
+    for (const text of cases) {
+      assert.strictEqual(utils.isAutoCandidate({ text, type: 'text' }), false,
+        `结构化日志不应提示待办：${text.slice(0, 60)}`);
+    }
+  });
+
+  test('自动识别：URL/IP 端口里的数字串不是待办钟点（127.0.0.1:15722 ≠ 1:15）', () => {
+    const cases = [
+      'http://127.0.0.1:15722',
+      'https://192.168.1.10:8080/admin',
+      '服务地址 https://10.19.1.63:443 已开通',
+    ];
+    for (const text of cases) {
+      assert.strictEqual(utils.isAutoCandidate({ text, type: 'text' }), false,
+        `URL 端口数字不应触发时间提示：${text}`);
+      assert.strictEqual(utils.parseTodo(text).dueText, '',
+        `URL 端口数字不应产出 dueText：${text}`);
+    }
+  });
+
+  test('自动识别：正常 HH:MM 钟点不受端口护栏影响', () => {
+    const ok = '明天 10:30 开会';
+    assert.strictEqual(utils.isAutoCandidate({ text: ok, type: 'text' }), true,
+      '空格分隔的 HH:MM 仍应提示');
+    const p = utils.parseTodo('提醒我 21:00 吃药');
+    assert.ok(p.dueLabel.indexOf('21:00') !== -1,
+      '空格分隔的 HH:MM 解析不受影响，实际：' + p.dueLabel);
+  });
+
+  test('自动识别：文本兜底仍受敏感/已转换/非文本门控', () => {
+    const text = '明天中午提醒我去洗牙';
+    assert.strictEqual(utils.isAutoCandidate({ text, tags: ['otp'], type: 'text' }), false);
+    assert.strictEqual(utils.isAutoCandidate({ text, todo: {}, type: 'text' }), false);
+    assert.strictEqual(utils.isAutoCandidate({ text, type: 'image' }), false);
+  });
+
+  test('截止标签：无钟点但有时段词时保留时段（明天中午）', () => {
+    const p = utils.parseTodo('明天中午提醒我去洗牙');
+    assert.strictEqual(p.dueText, '明天中午');
+    assert.strictEqual(p.dueLabel, '明天 中午');
+  });
+
+  test('语义底座打分达标时无需时间词也命中候选', () => {
+    assert.strictEqual(utils.isAutoCandidate({ semanticScore: 48, type: 'text' }), true);
+    assert.strictEqual(utils.isAutoCandidate({ semanticScore: 5, type: 'text' }), false);
+    assert.strictEqual(utils.isAutoCandidate({ semanticScore: 48, tags: ['otp'], type: 'text' }), false);
+  });
+
   test('敏感标签识别（自动入口关闭）', () => {
     assert.strictEqual(utils.isSensitiveTags(['sensitive']), true);
     assert.strictEqual(utils.isSensitiveTags(['otp']), true);

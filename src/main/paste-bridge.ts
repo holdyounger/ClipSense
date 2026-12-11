@@ -91,6 +91,7 @@ interface User32Funcs {
   SetForegroundWindow: KoffiFunc;
   ShowWindow: KoffiFunc;
   IsWindow: KoffiFunc;
+  IsWindowVisible: KoffiFunc;
   IsIconic: KoffiFunc;
   GetWindowThreadProcessId: KoffiFunc;
   AttachThreadInput: KoffiFunc;
@@ -145,6 +146,7 @@ function _bindUser32(): void {
     SetForegroundWindow: user32.func('bool __stdcall SetForegroundWindow(intptr_t hWnd)'),
     ShowWindow: user32.func('bool __stdcall ShowWindow(intptr_t hWnd, int nCmdShow)'),
     IsWindow: user32.func('bool __stdcall IsWindow(intptr_t hWnd)'),
+    IsWindowVisible: user32.func('bool __stdcall IsWindowVisible(intptr_t hWnd)'),
     IsIconic: user32.func('bool __stdcall IsIconic(intptr_t hWnd)'),
     GetWindowThreadProcessId: user32.func('uint32 __stdcall GetWindowThreadProcessId(intptr_t hWnd, uint32 *pid)'),
     AttachThreadInput: user32.func('bool __stdcall AttachThreadInput(uint32 idAttach, uint32 idAttachTo, bool fAttach)'),
@@ -363,23 +365,33 @@ class PasteBridge {
     } catch { return '?'; }
   }
   /**
-   * Z 序回退抓目标（2026-10-29 双击粘贴修复第二幕）：
-   * 唤出面板时前台可能是任务栏/桌面（无有效粘贴目标，tracked=0）。
-   * Ditto 同款思路：面板正下方压着的顶层窗口就是用户刚才在用的应用——
-   * 从 panelHwnd 沿 Z 序下探（GW_HWNDPREV），跳过自身/Shell 瞬态，取第一个合法者。
+   * Z 序回退抓目标（2026-10-29 双击粘贴修复第二幕；2026-12-01 常量修复）：
+   * 双击瞬间前台常被判为面板自身（fgNow=0），此时面板正下方压着的顶层窗口
+   * 就是用户当前在用的应用——Ditto 同款：从 panelHwnd 沿 Z 序向后找
+   * （GW_HWNDNEXT=2），跳过自身/Shell 瞬态/隐藏窗口，取第一个合法者。
+   *
+   * 【2026-12-01 真 bug】旧实现写 `GetWindow(cur, 4 /* GW_HWNDPREV * /)`：
+   * Win32 常量 GW_HWNDNEXT=2 / GW_HWNDPREV=3 / GW_OWNER=4——4 实为 GW_OWNER，
+   * 取的是面板的所有者（通常为 0），导致 zBelow 恒为 0、下探从未真正生效；
+   * 方向也反了（面板置顶在 Z 序最前，要找它压着的用户窗口须向后 = NEXT）。
+   * 该 bug 被静态测试（只查 captureBelow 存在）掩盖，直至「切窗后粘回旧目标」暴露。
    */
   captureBelow(panelHwnd: number): number {
     if (process.platform !== 'win32') return 0;
     try {
       this._ensure();
       if (!_user32 || !_kernel32) return 0;
+      const GW_HWNDNEXT = 2;
       let cur = panelHwnd;
-      for (let depth = 0; depth < 8; depth++) {
-        cur = Number(_user32.GetWindow(cur, 4 /* GW_HWNDPREV */));
+      for (let depth = 0; depth < 12; depth++) {
+        cur = Number(_user32.GetWindow(cur, GW_HWNDNEXT));
         if (!cur) return 0;
         const pidBuf = Buffer.alloc(4);
         _user32.GetWindowThreadProcessId(cur, pidBuf);
         if (pidBuf.readUInt32LE(0) === _kernel32.GetCurrentProcessId()) continue;
+        // 2026-12-01 双击粘贴修复：隐藏窗口（如折叠的 DevTools / 后台宿主）也可能是
+        // Z 序前驱，旧版把它当目标 → SetForegroundWindow 无效、键注入石沉大海。
+        if (!_user32.IsWindowVisible(cur)) continue;
         const nb = Buffer.alloc(512);
         const cn = _user32.GetClassNameW(cur, nb, 256);
         const cls = cn > 0 ? nb.toString('utf16le', 0, cn * 2) : '?';

@@ -166,21 +166,33 @@ describe('prepare 硬超时：渲染层确认冻结时弹出链必须有界兜�
 // 实机症状：① Alt+V 经常「按了没反应」；② 唤出后双击条目失灵。
 // 根因链：
 //  - toggle() 在 hide 动画期 / prepare 冻结期静默 return，热键空转；
-//  - Alt+V 回调在 toggle() 后立即 focus()，此刻窗口仍隐藏 → focus 空操作，
-//    面板出现后不持焦点，首次点击被系统激活吞掉（双击退化为单击）。
+//  - 显式唤出的 focus() 会把 Windows 前台从目标窗口（WorkBuddy 输入框）抢走：
+//    NOACTIVATE 只挡用户点击激活，挡不住程序化激活 → 双击注入落空。
+//    2026-12-01 二次修复：显式唤出也统一 showInactive()，只抓目标不抢焦。
 
-describe('Alt+V 唤出可靠性（2026-11-26）', () => {
-  test('显式唤出：show 后再 focus（隐藏态 focus 是空操作）', async () => {
+describe('Alt+V 唤出可靠性（2026-11-26 / 12-01 焦点修正）', () => {
+  test('显式唤出：showInactive 不抢焦（目标窗口前台保留）', async () => {
     const { win, calls } = makeShowChainStub();
     win.webContents.executeJavaScript = () => Promise.resolve('paint-ready');
     const det = new EdgeDetector(win, null);
     det.toggle(true); // index.ts 的 Alt+V 入口
     await new Promise((r) => setTimeout(r, 120));
-    assert.ok(calls.includes('show'), '显式唤出必须 show()（真激活）');
-    assert.ok(calls.includes('focus'), 'show 之后必须 focus()');
-    assert.ok(calls.indexOf('show') < calls.indexOf('focus'), '焦点必须在 show 之后取');
-    assert.ok(!calls.includes('showInactive'), '显式唤出不走 showInactive');
+    assert.ok(calls.includes('showInactive'), '显式唤出必须不激活窗口');
+    assert.ok(!calls.includes('show'), 'show() 会激活窗口，抢走目标输入框焦点');
+    assert.ok(!calls.includes('focus'), '程序化 focus() 同样会夺焦（NOACTIVATE 挡不住）');
     det._cancelShowAnimation();
+  });
+
+  test('面板已可见时再次 Alt+V：只重抓粘贴目标，不抢焦', () => {
+    const { win, calls } = makeShowChainStub();
+    const det = new EdgeDetector(win, null);
+    det.isWindowVisible = true; // 走早退分支：不重播动画，只重抓目标
+    det._showAnimationId = null;
+    det.setOnShown(() => calls.push('capture')); // index.ts 里挂的是 _diagCapture
+    det.forceShow(null, true); // focusOnShow=true = Alt+V 显式唤出
+
+    assert.ok(calls.includes('capture'), '重复显式唤出也必须重抓目标（否则 tracked 被清后双击无目标）');
+    assert.ok(!calls.includes('focus'), '重复唤出不得抢焦（目标输入框焦点必须保留）');
   });
 
   test('隐藏动画中再次按下：取消滑出并回弹（不再丢弃）', () => {
@@ -207,7 +219,7 @@ describe('Alt+V 唤出可靠性（2026-11-26）', () => {
     assert.strictEqual(det._showAnimationId, 'pending', '前置：prepare 在途');
     det.toggle(true); // 用户认为「没弹出」再按一次
     await new Promise((r) => setTimeout(r, 120));
-    assert.ok(calls.includes('show'), '重复按键必须立即兜底显示（不等 prepare 超时）');
+    assert.ok(calls.includes('showInactive'), '重复按键必须立即兜底显示（不等 prepare 超时）');
     det._cancelShowAnimation();
   });
 
@@ -312,5 +324,34 @@ describe('Alt 穿透仅响应面板内（2026-11-26）', () => {
       assert.strictEqual(det._modPass.isActive(), false);
       assert.ok(!ignoreCalls.includes(true));
     } finally { cleanup(det); }
+  });
+});
+
+// ==================== clampToWorkArea（2026-12-10 高 DPI 唤出修复） ====================
+
+describe('clampToWorkArea：整窗落在工作区内', () => {
+  const wa = { x: 0, y: 0, width: 1463, height: 914 };
+  const w = 340;
+  const h = 550;
+
+  test('拖到屏幕下缘的面板位置 → y 被夹紧到 workArea 底部之上', () => {
+    const got = EdgeDetector.clampToWorkArea(1031, 752, wa, w, h);
+    assert.deepStrictEqual(got, { x: 1031, y: 364 });
+  });
+
+  test('负坐标/左上角越界 → 夹紧到工作区原点', () => {
+    const got = EdgeDetector.clampToWorkArea(-30, -80, wa, w, h);
+    assert.deepStrictEqual(got, { x: 0, y: 0 });
+  });
+
+  test('工作区比面板还小 → 不产生负坐标', () => {
+    const tiny = { x: 10, y: 20, width: 200, height: 300 };
+    const got = EdgeDetector.clampToWorkArea(500, 500, tiny, w, h);
+    assert.deepStrictEqual(got, { x: 10, y: 20 });
+  });
+
+  test('正常位置原样保留（右/下边界恰好贴合不算越界）', () => {
+    const got = EdgeDetector.clampToWorkArea(1123, 364, wa, w, h);
+    assert.deepStrictEqual(got, { x: 1123, y: 364 });
   });
 });

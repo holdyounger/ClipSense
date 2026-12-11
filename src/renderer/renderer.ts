@@ -42,6 +42,8 @@ interface ClipboardItem {
   /** 置顶标记（2026-11-11 FR3）：渲染层消费（分区/常显按钮） */
   pinned?: boolean;
   pinnedAt?: number;
+  /** 手动新建待办的宿主条目（2026-12-07）：仅待办视图可见，剪贴板列表与统计一律排除 */
+  origin?: 'manual';
   /** 展开状态持久化到 item 对象：列表重渲染传入同一引用，状态不丢 */
   _expanded?: boolean;
   /** 文件预览卡展开态（2026-11-30，会话内存同 _expanded 模式） */
@@ -56,6 +58,12 @@ interface ClipboardItem {
     completed: boolean;
     createdAt: number;
     sourceLine?: number;
+    /** 到时间通知（2026-12-07）：true=提醒 / false=不提醒 / 缺省=有数值 dueAt 即提醒 */
+    notify?: boolean;
+    /** 已提醒的生效时间点（去重键；仅主进程写） */
+    remindedFor?: number;
+    /** 稍后提醒时间 epoch ms（仅主进程写） */
+    snoozeUntil?: number;
   };
 }
 
@@ -68,6 +76,15 @@ interface RenderContext {
   searchQuery?: string;
   /** 已忽略自动提示的条目 id 集合（2026-12-01 D1-B，逐条生效） */
   ignoredTodoIds?: Set<string>;
+  /**
+   * chip 类筛选（类型或标签）生效且搜索词为空（2026-12-07 spec R9）：
+   * 空态分支据此显示「没有符合筛选的条目」+ 清除筛选按钮；搜索词非空时仍走 noMatch。
+   */
+  activeFilter?: boolean;
+  /** 面板元素显隐（2026-12-07 小M 拍板）：main.ts 经 getter 注入实时值；缺省 undefined 视为显示（归一口径 !== false） */
+  showDateGroups?: boolean;
+  /** 面板元素显隐（2026-12-07）：false 时条目卡片不渲染标签片（纯装饰）；筛选浮层标签筛选不受影响 */
+  showTagChips?: boolean;
 }
 
 /** 交互回调（事件委托入口由 main.js 或 container 委托注册） */
@@ -79,6 +96,8 @@ interface RenderHandlers {
   onTogglePin?: (item: ClipboardItem) => Promise<void> | void;
   /** 无匹配空态的「清除搜索」快捷操作（2026-11-02 R3） */
   onClearSearch?: () => void;
+  /** 清除 chip 类筛选（类型 + 标签，不动搜索词）（2026-12-07 spec R9：供筛选空态按钮回调） */
+  onClearFilters?: () => void;
   /** 自动识别询问条「添加」→ 打开确认卡片（2026-12-01） */
   onAutoTodo?: (item: ClipboardItem) => void;
   /** 忽略某条自动提示（2026-12-01，逐条生效） */
@@ -395,8 +414,24 @@ const ItemBuilders: ItemBuildersMap = {
     previewEl.style.cursor = 'zoom-in';
     previewEl.addEventListener('click', (e: Event) => {
       e.stopPropagation();
-      (previewEl as HTMLElement & { _lightboxTimer?: number | null })._lightboxTimer = window.setTimeout(() => {
-        (previewEl as HTMLElement & { _lightboxTimer?: number | null })._lightboxTimer = null;
+      const link = previewEl as HTMLElement & { _lightboxTimer?: number | null; _lightboxOpenedAt?: number };
+      // 双击 = click×2 + dblclick（2026-12-10 双击粘贴弹出大图修复）：
+      // 第二次 click 若直接覆盖 _lightboxTimer，第一次的 timer 成孤儿——dblclick 只清得到
+      // 最后一个引用，250ms 后孤儿照样 openLightbox。设新 timer 前必须先清旧的。
+      if (link._lightboxTimer) { clearTimeout(link._lightboxTimer); link._lightboxTimer = null; }
+      // 第二击（detail>=2）不再排新 timer，交给 dblclick 清第一击的；
+      // 慢速双击（两击间隔 >250ms）时第一击 timer 已触发，这里补关刚打开的 lightbox。
+      const detail = (e as MouseEvent).detail;
+      if (detail >= 2) {
+        if (link._lightboxOpenedAt && Date.now() - link._lightboxOpenedAt < 800) {
+          const w0 = window as unknown as { closeLightbox?: () => void };
+          if (typeof w0.closeLightbox === 'function') w0.closeLightbox();
+        }
+        return;
+      }
+      link._lightboxTimer = window.setTimeout(() => {
+        link._lightboxTimer = null;
+        link._lightboxOpenedAt = Date.now();
         const w = window as unknown as { openLightbox?: (item: ClipboardItem) => void };
         if (typeof w.openLightbox === 'function') w.openLightbox(item);
       }, 250);
@@ -434,7 +469,13 @@ const ItemBuilders: ItemBuildersMap = {
         previewEl.title = '在 Explorer 中打开文件位置（第一个文件）';
         previewEl.addEventListener('click', (e: Event) => {
           e.stopPropagation();
-          (previewEl as HTMLElement & { _openFileTimer?: number | null })._openFileTimer = window.setTimeout(() => {
+          const link = previewEl as HTMLElement & { _openFileTimer?: number | null };
+          // 双击=click×2+dblclick：先清旧 timer，避免第二次 click 覆盖引用后
+          // 第一次的孤儿 timer 在 250ms 后弹 Explorer（与双击粘贴冲突，2026-12-10）。
+          if (link._openFileTimer) { clearTimeout(link._openFileTimer); link._openFileTimer = null; }
+          if ((e as MouseEvent).detail >= 2) return; // 第二击不排新 timer
+          link._openFileTimer = window.setTimeout(() => {
+            link._openFileTimer = null;
             window.clipboardAPI.openFileLocation(firstFilePath).catch(() => {});
           }, 250);
         });
@@ -460,7 +501,13 @@ const ItemBuilders: ItemBuildersMap = {
         previewEl.addEventListener('click', (e: Event) => {
           e.stopPropagation();
           // 延迟单击动作，给条目的双击粘贴留出识别时间。
-          (previewEl as HTMLElement & { _openFileTimer?: number | null })._openFileTimer = window.setTimeout(async () => {
+          const link = previewEl as HTMLElement & { _openFileTimer?: number | null };
+          // 双击=click×2+dblclick（2026-12-10）：设新 timer 前先清旧的，
+          // 否则第二次 click 覆盖引用→第一次的孤儿 timer 250ms 后弹 Explorer。
+          if (link._openFileTimer) { clearTimeout(link._openFileTimer); link._openFileTimer = null; }
+          if ((e as MouseEvent).detail >= 2) return; // 第二击不排新 timer
+          link._openFileTimer = window.setTimeout(async () => {
+            link._openFileTimer = null;
             const result = await window.clipboardAPI.openFileLocation(filePath);
             if (!result || !result.ok) console.warn(result && result.error ? result.error : '打开文件失败');
           }, 250);
@@ -632,6 +679,22 @@ function renderHistory(
         });
         container.appendChild(clearBtn);
       }
+    } else if (ctx.activeFilter) {
+      // 筛选空态（2026-12-07 spec R9 / D-03）：类型或标签筛选生效但无匹配。
+      // 此前误落到 t('empty')「暂无剪贴板历史」，让用户误以为历史被清空。
+      // 优先级：搜索词非空 → 上方 noMatch（不动）；仅 chip 筛选 → 本分支。
+      container.innerHTML = `<div class="empty empty--no-match empty--filter">${ctx.t('noMatchFilter')}</div>`;
+      if (handlers.onClearFilters) {
+        const clearBtn = document.createElement('button');
+        clearBtn.className = 'clear-filters-btn';
+        clearBtn.type = 'button';
+        clearBtn.textContent = ctx.t('clearFilters');
+        clearBtn.addEventListener('click', (e: Event) => {
+          e.stopPropagation();
+          handlers.onClearFilters!();
+        });
+        container.appendChild(clearBtn);
+      }
     } else {
       container.innerHTML = `<div class="empty">${ctx.t('empty')}</div>`;
     }
@@ -676,7 +739,7 @@ function renderHistory(
     metaTextEl.className = 'meta-text';
     metaTextEl.textContent = metaText || '';
     meta.appendChild(metaTextEl);
-    const chipsEl = buildTagChips(item, ctx);
+    const chipsEl = ctx.showTagChips === false ? null : buildTagChips(item, ctx);
     if (chipsEl) meta.appendChild(chipsEl);
     // 重复内容计数（2026-09-17）：同一内容第 N 次进入剪贴板，≥2 次才显示
     const copyCount = item.count || 1;
@@ -715,7 +778,7 @@ function renderHistory(
       // 2) 自动识别候选：meta 行尾插「✦ 转待办」徽标 + 条目内询问条
       const todoApi = (window as unknown as {
         __clipSenseTodoUtils?: {
-          isAutoCandidate?: (item: { tags?: string[]; todo?: unknown; type?: string }) => boolean;
+          isAutoCandidate?: (item: { tags?: string[]; todo?: unknown; type?: string; text?: string; semanticScore?: number }) => boolean;
         };
       }).__clipSenseTodoUtils;
       const ignored = ctx.ignoredTodoIds && ctx.ignoredTodoIds.has(item.id);
@@ -910,7 +973,7 @@ function renderHistory(
           });
           cf.appendChild(ok);
           cf.appendChild(cancel);
-          div.insertBefore(cf, actions);
+          div.appendChild(cf);
         });
       } else {
         manualTodoBtn.setAttribute('data-todo-add', '');
@@ -938,7 +1001,9 @@ function renderHistory(
     }
     div.appendChild(meta);
     if (autoTodoHint) div.appendChild(autoTodoHint);
-    div.appendChild(actions);
+    // 操作区归入 meta 行（2026-12-02）：跟时间/标签同一行靠右，正文零遮挡、零预留。
+    // 敏感条目二次确认条仍挂 item 根节点（见上方 div.appendChild(cf)），不受影响。
+    meta.appendChild(actions);
 
     // 文件预览卡锚点（2026-11-30）：预览卡挂载位（展开时插在 actions 之后）；
     // 无条件创建空锚点，保证预览态恢复与 toggle 寻址稳定
@@ -984,6 +1049,15 @@ function renderHistory(
     pinDivider.textContent = `📌 已置顶 (${pinnedItems.length})`;
     container.appendChild(pinDivider);
     for (const item of pinnedItems) container.appendChild(buildItemEl(item));
+    // 筛选无匹配提示（2026-12-07 spec R10 / D-12）：置顶区有通过筛选的条目、但普通区
+    // 一条都没有时，history.length > 0 使空态分支不触发，用户得不到「筛选生效但没命中」
+    // 的反馈 → 在置顶分区下方补一行轻量提示。
+    if (normalItems.length === 0 && ctx.activeFilter) {
+      const hint = document.createElement('div');
+      hint.className = 'filter-no-match';
+      hint.textContent = ctx.t('filterNoMatchNormal');
+      container.appendChild(hint);
+    }
   }
 
   const visible = normalItems.slice(0, pageRendered);
@@ -994,7 +1068,9 @@ function renderHistory(
     // 防御：timestamp 缺失/无效的脏数据不参与分组（避免 NaN-NaN-NaN 标签），
     // 条目本身仍正常渲染。
     const d = new Date(item.timestamp);
-    if (!isNaN(d.getTime())) {
+    // 面板元素显隐（2026-12-07）：showDateGroups=false 时分组头不插入，条目平铺
+    //（按时间倒序本身不变；筛选/搜索逻辑不受影响；ctx 缺省 undefined 视为显示）
+    if (!isNaN(d.getTime()) && ctx.showDateGroups !== false) {
       const dayKey = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
       if (dayKey !== lastDayKey) {
         lastDayKey = dayKey;

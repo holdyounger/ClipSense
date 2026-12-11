@@ -10,9 +10,12 @@
  *   ③ 推回：抽屉弹簧回位（420/30，与主窗口推入波同刚度），初速固定朝关闭方向，
  *      缝隙光随关闭指数收熄——「咔哒」关上，静息无二次抖动
  *
- * 窗口几何（V1.0.4，2026-09-17）：物理窗口固定 restWidth + travel（24px）「抽屉舞台」，
- *   动画全程零 resize（transparent 窗口 resize 的 DWM 表面重分配 = 卡顿与闪烁根因）。
- *   静止态可见条 6px；多余 18px 点击穿透；唤出热区按屏缘 6px 锚定（edge-detector 轮询）。
+ * 窗口几何（V1.0.4，2026-09-17；2026-12-01 规范定稿）：物理窗口固定
+ *   restWidth + travel = 12 + 18 = 30px「抽屉舞台」，动画全程零 resize
+ *   （transparent 窗口 resize 的 DWM 表面重分配 = 卡顿与闪烁根因）。静止态可见条
+ *   12px（原 6px；曾试放大到 16px 因过大回退，取克制中值）；多余 18px 点击穿透；
+ *   唤出热区按屏缘 12px 锚定（edge-detector 轮询）。travel 保持 18px 不变——
+ *   抽屉视觉节奏零改动。宽度不再随高度联动放大：高度另有 header 上限约束（见 edge-detector）。
  *
  * 硬约束：
  *   - 只写 transform/opacity（合成层友好），不触发 layout
@@ -36,8 +39,9 @@ export const DT_MS = 1500 / 60;
  *  V0.5.1 节奏放缓（小M 反馈「太快，要顺滑」）后三段总时长 ≈650ms，需更大兑底 */
 export const MAX_FRAMES = 48;
 
-/** 抽屉几何与拉开弹簧：刚度 340→200、阻尼 26→20（软化 = 更慢更柔的拉开弧线） */
-export const DRAWER = { travel: 18, restWidth: 6, openStiffness: 200, openDamping: 20 };
+/** 抽屉几何与拉开弹簧：刚度 340→200、阻尼 26→20（软化 = 更慢更柔的拉开弧线）。
+ *  2026-12-01 规范定稿：restWidth=12（原 6；试放大 16 过大回退）；travel 18 不变。 */
+export const DRAWER = { travel: 18, restWidth: 12, openStiffness: 200, openDamping: 20 };
 /** 光珠（新内容具象）下落吸附弹簧：软化下落弧线，初速略增补回下落存在感 */
 export const BEAD = { from: -24, velocity: 80, stiffness: 220, damping: 16 };
 /** 光珠起落延迟帧：3→6（缝隙完全打开后再塞入，叙事更从容） */

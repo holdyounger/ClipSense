@@ -16,26 +16,36 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const readSrc = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-test('paste-target: _diagCapture 必须把 Z 序回退目标写入 tracked（不许只落日志）', () => {
+test('paste-target: _diagCapture 抓自身不覆盖 tracked，Z 序兜底只在无记录时跑', () => {
   const src = readSrc('src/main/index.ts');
   const m = src.match(/_diagCapture\(\)\s*\{[\s\S]*?\n  \}/);
   assert.ok(m, '_diagCapture 方法体可定位');
   const body = m[0];
-  // 回退目标 fb 必须写回 focusTracker 字段（修复前只 _modDiag 后无条件清零）
-  assert.ok(
-    /fb > 0\)[\s\S]*?_targetHwnd = fb/.test(body),
-    'fb>0 分支必须含 _targetHwnd = fb 回写'
-  );
-  // 清零只允许出现在 else（fb 无效）分支
-  const elseIdx = body.indexOf('} else {');
-  assert.ok(elseIdx > -1, 'fb 分支存在 else');
-  const afterElse = body.slice(elseIdx);
-  assert.ok(afterElse.includes('_targetHwnd = 0'), 'else 分支保留清零语义');
-  // 修复前形态：if (fb > 0) 单行日志后紧跟无条件清零 —— 守护回归
-  assert.ok(
-    !/_modDiag\(`\[Paste\] capture z-fallback hwnd=\$\{fb\}`\);\s*\n\s*ft\._targetHwnd = 0;/.test(body),
-    '禁止回归到「只落日志随后清零」的旧形态'
-  );
+  // 四修：self-process 分支必须保留已有 tracked，不得用 Z 序下探覆盖它
+  assert.match(body, /r\.reason === 'self-process'/, '必须区分 self-process');
+  assert.match(body, /if \(ft\._targetHwnd\)/, '已有 tracked 时保留');
+  assert.match(body, /this\._diagCaptureZFallback\(ft\)/, '无记录才走兜底');
+  // 兜底方法仍在——回写 fb / 清零语义
+  const fb = src.match(/_diagCaptureZFallback\(ft: IndexFocusTrackerApi\): void \{[\s\S]*?\n  \}/);
+  assert.ok(fb, 'Z 序兜底方法可定位');
+  assert.match(fb[0], /_targetHwnd = fb/, 'fb>0 回写 tracked');
+  assert.match(fb[0], /_targetHwnd = 0/, 'fb 无效清零');
+});
+
+test('paste-target: 切窗场景——前台跟踪轮询持续刷新 tracked，面板自身不覆盖', () => {
+  const src = readSrc('src/main/index.ts');
+  // 轮询方法存在且在 init 中启动、before-quit 停止
+  assert.match(src, /_startForegroundTracking\(\): void/, '轮询启动方法存在');
+  assert.match(src, /_stopForegroundTracking\(\): void/, '轮询停止方法存在');
+  assert.match(src, /this\._startForegroundTracking\(\)/, 'init 中启动轮询');
+  assert.match(src, /spikeApp\._stopForegroundTracking\(\)/, 'before-quit 停表');
+  const m = src.match(/_startForegroundTracking\(\): void \{[\s\S]*?\n  \}/);
+  assert.ok(m, '轮询方法体可定位');
+  const body = m[0];
+  assert.match(body, /setInterval\(\(\) => \{/, '定时器周期执行');
+  assert.match(body, /captureForeground\(\)/, '抓真实前台（自身/瞬态已被桥过滤）');
+  assert.match(body, /hwnd > 0/, '仅有效句柄才写');
+  assert.match(body, /_targetHwnd = hwnd/, '刷新 tracked');
 });
 
 test('paste-target: simulate-input 双 0 时 Z 序下探兜底且无目标短路', () => {

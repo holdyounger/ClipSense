@@ -1,12 +1,12 @@
 {
   "name": "clipboard-spike",
-  "version": "1.0.27",
+  "version": "1.0.28",
   "description": "剪贴板程序可行性 spike demo —— 验证：剪贴板轮询监听 → 面板展示 → 点击回写",
   "main": "dist/main/index.js",
   "scripts": {
-    "prestart": "npm run build:ts",
+    "prestart": "npm run build:ts && node scripts/check-koffi.cjs",
     "start": "electron .",
-    "prestart:dev": "npm run build:ts",
+    "prestart:dev": "npm run build:ts && node scripts/check-koffi.cjs",
     "start:dev": "set NODE_ENV=development&& electron .",
     "build:ts": "tsc && node scripts/copy-assets.js",
     "test": "node --test tests/*.test.js",
@@ -28,8 +28,10 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "@huggingface/tokenizers": "^0.2.0",
     "@pixiv/three-vrm": "^3.5.5",
     "koffi": "^3.1.6",
+    "onnxruntime-web": "^1.31.1",
     "three": "^0.186.1"
   },
   "build": {
@@ -46,7 +48,8 @@
     ],
     "asarUnpack": [
       "node_modules/koffi/**",
-      "node_modules/@koromix/**"
+      "node_modules/@koromix/**",
+      "node_modules/onnxruntime-web/dist/**"
     ],
     "win": {
       "target": "nsis",

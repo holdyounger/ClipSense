@@ -15,6 +15,8 @@ interface PinItem {
   timestamp: number;
   pinned?: boolean;
   pinnedAt?: number;
+  /** 待办数据（2026-12-07 待办手动添加与到期提醒）：只要带 todo，LRU 裁剪同样不得删除（spec §3-1） */
+  todo?: unknown;
 }
 
 export interface PinToggleResult<T> {
@@ -65,6 +67,7 @@ export function applyPinToggle<T extends PinItem>(
 /**
  * 容量裁剪（FR5）：从最旧端（数组尾部）淘汰普通条目直到 ≤max；
  * 置顶条目豁免——永不被裁（若 pinned 本身超 max，保 pinned 舍 normal）。
+ * 2026-12-07：带 todo 字段的条目与 pinned 同样受保护（待办丢失属「绝对不能发生」，spec §3-1）。
  * 保持原数组顺序（monitor.history 为时间倒序，顺序即展示序）。
  */
 export function trimWithPinned<T extends PinItem>(items: T[], max: number): T[] {
@@ -72,7 +75,7 @@ export function trimWithPinned<T extends PinItem>(items: T[], max: number): T[] 
   const out = items.slice();
   let excess = out.length - max;
   for (let i = out.length - 1; i >= 0 && excess > 0; i--) {
-    if (!out[i].pinned) {
+    if (!out[i].pinned && !out[i].todo) {
       out.splice(i, 1);
       excess--;
     }

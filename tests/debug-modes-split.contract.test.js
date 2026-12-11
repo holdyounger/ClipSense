@@ -14,6 +14,8 @@
  * DBG-S3 勾选不关菜单：调试项序列化带 keepOpen 标记，渲染层据此跳过 requestClose。
  * DBG-S4 blur 让位用 _anyDebugDevToolsOpen()：任一窗口 DevTools 存活即不 hide。
  * DBG-S5 init 从 config 恢复三个字段（含托盘菜单，不再强制 false）。
+ * 2026-12-02 扩充：更新窗口补第四处调试开关 updateWindowDebugMode（详见
+ * update-window.contract.test.js），_anyDebugDevToolsOpen() 同步覆盖第四窗口。
  */
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');

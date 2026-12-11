@@ -24,19 +24,33 @@ interface MainTodoData {
   title: string;
   dueText: string;
   dueLabel: string;
+  /** 绝对到期时间 epoch ms（2026-12-03）：展示层据此随当前日期动态推导，修复「明天」永不过期 */
+  dueAt?: number;
   priority: 'low' | 'medium' | 'high';
   tags: string[];
   completed: boolean;
   createdAt: number;
   sourceLine?: number;
+  /** 到时间通知（2026-12-07）：true=提醒 / false=不提醒 / 缺省=有数值 dueAt 即提醒（存量兼容） */
+  notify?: boolean;
+  /** 已提醒的生效时间点（去重键；仅主进程写，2026-12-07） */
+  remindedFor?: number;
+  /** 稍后提醒时间 epoch ms（仅主进程写，2026-12-07） */
+  snoozeUntil?: number;
 }
 
 /** todo-utils 暴露的解析 API（脚本全局 window.__clipSenseTodoUtils） */
 interface TodoUtilsApi {
-  parseTodo: (text: string) => MainTodoData;
+  /** referenceNow（2026-12-03）：可注入「现在」，供遗留数据现场重算与测试用；默认 Date.now() */
+  parseTodo: (text: string, referenceNow?: number) => MainTodoData;
   nonEmptyLines: (text: string) => string[];
-  isAutoCandidate: (item: { tags?: string[]; todo?: unknown; type?: string }) => boolean;
+  isAutoCandidate: (item: { tags?: string[]; todo?: unknown; type?: string; text?: string; semanticScore?: number }) => boolean;
   plainTitle: (text: string) => string;
+  /** 到期展示标签随当前时间动态推导（2026-12-03）；取不到绝对时间时回退 dueLabel 原文 */
+  formatTodoDueLabel: (
+    todo: { dueAt?: number; dueText?: string; dueLabel?: string; createdAt?: number },
+    now?: number,
+  ) => string;
 }
 
 /** 当前确认卡片上下文（2026-12-01） */
@@ -95,6 +109,10 @@ interface Window {
     openPath: (path: string) => Promise<{ ok?: boolean; error?: string }>;
     simulateInput: (id: string) => Promise<{ ok?: boolean; error?: string }>;
     removeItem: (id: string) => Promise<unknown>;
+    /** 手动新建待办（2026-12-07）：主进程建 origin:'manual' 宿主条目并置顶，成功后 pushHistory；返回新条目 id 供高亮 */
+    createTodo: (todo: MainTodoData) => Promise<{ ok?: boolean; id?: string; error?: string }>;
+    /** 提醒窗「查看」（2026-12-07）：主进程 todo:focus 推送 → 渲染层切待办视图并高亮该行 */
+    onTodoFocus: (cb: (id: string) => void) => void;
     /** 剪贴板转 Todo（2026-12-01 D2） */
     setItemTodo: (id: string, todo: MainTodoData) => Promise<{ ok?: boolean; error?: string }>;
     removeItemTodo: (id: string) => Promise<{ ok?: boolean; error?: string }>;
@@ -136,6 +154,12 @@ interface Window {
     onLangChanged: (cb: (lang: string) => void) => void;
     onAboutShow: (cb: (version: string) => void) => void;
     onTagSettingsUpdated: (cb: (settings: RendererTagSettings) => void) => void;
+    /** 筛选直达项配置（2026-12-07 调研落地）：托盘可配，启动拉取 + 变更广播 */
+    getQuickAccessConfig: () => Promise<{ image: boolean; link: boolean; file: boolean; pinned: boolean }>;
+    onQuickAccessChanged: (cb: (cfg: { image: boolean; link: boolean; file: boolean; pinned: boolean }) => void) => void;
+    /** 主面板 UI 元素显隐配置（2026-12-07 小M 拍板）：托盘可配，启动拉取 + 变更广播 */
+    getPanelUiConfig: () => Promise<{ showStatsBadge: boolean; showDateGroups: boolean; showTagChips: boolean }>;
+    onPanelUiChanged: (cb: (cfg: { showStatsBadge: boolean; showDateGroups: boolean; showTagChips: boolean }) => void) => void;
     getTagRules: () => Promise<unknown>;
     setTagRules: (rules: unknown) => Promise<{ ok?: boolean; error?: string }>;
     validateTagRule: (pattern: string) => Promise<{ ok?: boolean; error?: string }>;
@@ -188,6 +212,49 @@ const TAG_ORDER = [
   'color', 'address', 'link', 'email', 'snippet', 'path',
 ];
 let activeTagFilter: string | null = null; // null | tagId；窗口隐藏不销毁页面，visibilitychange 时显式重置
+
+// ========== 类型快捷筛选（2026-12-07，spec-类型快捷筛选） ==========
+/** 条目内容类型（与 storage.ts StorageItem.type 同口径；'all' = 不过滤） */
+type HistoryTypeFilter = 'all' | 'text' | 'image' | 'file' | 'rich-text';
+/** 类型分区 chip 的固定顺序与 i18n key（恒显示，不依赖历史里是否存在该类型） */
+const TYPE_FILTER_ORDER: ReadonlyArray<{ type: HistoryTypeFilter; i18nKey: string }> = [
+  { type: 'all', i18nKey: 'typeAll' },
+  { type: 'text', i18nKey: 'typeText' },
+  { type: 'image', i18nKey: 'typeImage' },
+  { type: 'file', i18nKey: 'typeFile' },
+  { type: 'rich-text', i18nKey: 'typeRich' },
+];
+/**
+ * 当前类型筛选态。'all' 表示不过滤（而非 null）：类型分区恒有「全部」chip，
+ * 用哨兵值可避免「未初始化 / 已取消」两态歧义。
+ * 生命周期与标签筛选同口径：窗口重显时重置、Esc 不清除（历史拍板 #1）。
+ */
+let activeTypeFilter: HistoryTypeFilter = 'all';
+
+// ========== 筛选维度扩展（2026-12-07）：时间段 + 置顶（与类型筛选同 UI 同语义，交集叠加） ==========
+/** 时间段筛选值（'all' = 不过滤；today 以本地零点为界，week = 今天 + 前 6 天共 7 个自然日） */
+type HistoryTimeFilter = 'all' | 'today' | 'week';
+/** 时间段 chip 的固定顺序与 i18n key（恒显示，不依赖历史里是否存在该时段的条目） */
+const TIME_FILTER_ORDER: ReadonlyArray<{ range: HistoryTimeFilter; i18nKey: string }> = [
+  { range: 'all', i18nKey: 'timeAll' },
+  { range: 'today', i18nKey: 'timeToday' },
+  { range: 'week', i18nKey: 'timeWeek' },
+];
+/** 置顶筛选值（'all' = 不过滤；'pinned-only' = 只看置顶，对应 storage.ts 的 pinned 字段） */
+type HistoryPinnedFilter = 'all' | 'pinned-only';
+/** 置顶 chip 的固定顺序与 i18n key（恒显示） */
+const PIN_FILTER_ORDER: ReadonlyArray<{ mode: HistoryPinnedFilter; i18nKey: string }> = [
+  { mode: 'all', i18nKey: 'pinAll' },
+  { mode: 'pinned-only', i18nKey: 'pinOnly' },
+];
+/** 近 7 天窗口跨度（自然日数）：第 7 天 23:59:59 在内，第 8 天 00:00:00 起在外 */
+const TIME_FILTER_WEEK_DAYS = 7;
+/**
+ * 当前时间段/置顶筛选态。'all' 哨兵语义与 activeTypeFilter 完全同口径（恒有「全部」chip）。
+ * 生命周期同类型筛选：窗口重显时重置、Esc 不清除（历史拍板 #1 同源）。
+ */
+let activeTimeFilter: HistoryTimeFilter = 'all';
+let activePinnedFilter: HistoryPinnedFilter = 'all';
 let tagSettings: RendererTagSettings | null = null;     // 最近一次 { enabled, tags }；null = 尚未拉取（全部视为可用，降级开放）
 
 // 自定义标签规则缓存（二期 P2，2026-10-11）：启动拉取 + tag-rules-updated 订阅维护
@@ -235,6 +302,9 @@ const confirmTitleInput = document.getElementById('todoTitleInput') as HTMLInput
 const confirmDueRow = document.getElementById('todoDueRow') as HTMLElement;
 const confirmDueChip = document.getElementById('todoDueChip') as HTMLElement;
 const confirmDueClear = document.getElementById('todoDueClear') as HTMLElement;
+// 到时间通知（2026-12-07 spec B3）：确认卡片勾选框（#todoDueRow 内，随行显隐）
+const confirmNotifyPick = document.getElementById('todoNotifyPick') as HTMLElement;
+const confirmNotifyCheck = document.getElementById('todoNotifyCheck') as HTMLInputElement;
 const confirmMultiRow = document.getElementById('todoMultiRow') as HTMLElement;
 const confirmMultiText = document.getElementById('todoMultiText') as HTMLElement;
 const confirmLinePicks = document.getElementById('todoLinePicks') as HTMLElement;
@@ -246,6 +316,9 @@ const ignoredTodoIds = new Set<string>(); // D1-B：逐条忽略（会话内存�
 let confirmCtx: TodoConfirmCtx | null = null;
 let confirmOpen = false; // 显式开合状态（不依赖 DOM stub 的 hidden 属性）
 let highlightTodoId: string | null = null; // 确认后从 toast 跳转 tab 时高亮
+let editingTodoId: string | null = null; // 行内编辑中的待办 id（2026-12-02 待办支持编辑）
+let creatingTodo = false; // 新建表单展开态（2026-12-07 手动新建）：入口行下方渲染 .todo-row.creating
+let createTodoSaving = false; // 手动新建请求在途（2026-12-07）：防 Enter 连击重复落库
 
 function getTodoUtils(): TodoUtilsApi | null {
   const api = (window as unknown as { __clipSenseTodoUtils?: Partial<TodoUtilsApi> }).__clipSenseTodoUtils;
@@ -321,6 +394,11 @@ function switchPanel(panel: ViewId, dir: 1 | -1 = 1): void {
   const ghost = document.createElement('div');
   ghost.className = 'view-ghost ' + (dir > 0 ? 'out-left' : 'out-right');
   ghost.innerHTML = oldHtml;
+  // （2026-12-02）首切必现修复·载体端净化：旧剪贴板快照内的分页哨兵 [data-load-more]
+  // 不得随 ghost 存活——切视图清空 innerHTML 会使 scrollTop 钳制回 0（或触控板惯性），
+  // 异步派发的 scroll 落在 ghost 400ms 存活窗内时，listEl.scroll 自动加载会代点快照哨兵，
+  // 绕过 renderActiveList，待办视图被整页覆盖（ghost 仅视觉快照，剥离哨兵无观感影响）。
+  ghost.querySelectorAll('[data-load-more]').forEach((n) => n.remove());
   listEl.appendChild(ghost);
   // 新内容从反方向滑入（ghost 绝对定位盖在上层滑走，露出下面滑入的新内容）
   listEl.classList.remove('view-enter-right', 'view-enter-left');
@@ -334,22 +412,38 @@ function switchPanel(panel: ViewId, dir: 1 | -1 = 1): void {
   void oldPanel; // 保留旧视图索引语义，便于后续扩展动画方向
 }
 
-/** 渲染待办视图到同一 #list：分未完成 / 已完成两组，复用条目数据 */
+/** 渲染待办视图到同一 #list：入口行 +（新建行）+ 分未完成 / 已完成两组，复用条目数据 */
 function renderTodoList(): void {
   const todos = fullHistory.filter(i => i.todo);
   const pending = todos.filter(i => !i.todo!.completed);
   const done = todos.filter(i => i.todo!.completed);
   todoTabCountEl.textContent = String(pending.length);
   todoTabCountEl.classList.toggle('zero', pending.length === 0);
+  // 到期标签动态推导依赖 todo-utils（2026-12-03）；不可用时回退 dueLabel 现状
+  const todoUtils = getTodoUtils();
+
+  // 编辑态输入保留（2026-12-02）：重绘前读当前编辑表单实时输入作预填，推送重绘不丢输入；条目已删除则退出编辑态
+  const editDraft = readTodoEditDraft(todos);
+  // 新建态草稿保留（2026-12-07 spec A7）：与编辑态同构，推送重绘不丢输入
+  const createDraft = readTodoCreateDraft();
+
+  listEl.innerHTML = '';
+  // 「＋ 新建待办」入口行（2026-12-07 spec A1）：列表首行常驻（空列表也在），点击开合新建表单
+  listEl.appendChild(buildTodoAddBar());
+  if (creatingTodo) listEl.appendChild(buildTodoCreateRow(createDraft));
 
   if (!todos.length) {
-    listEl.innerHTML = '<div class="empty">还没有待办 · 在剪贴板条目上点「✦ 转待办」开始</div>';
-    return;
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = '还没有待办 · 点「＋ 新建待办」，或在剪贴板条目上点「✦ 转待办」';
+    listEl.appendChild(empty);
+    return; // 空列表分支不重置高亮（与改造前行为一致）
   }
-  listEl.innerHTML = '';
   const build = (item: MainHistoryItem): HTMLElement => {
     const el = document.createElement('div');
     el.className = 'todo-row' + (item.todo!.completed ? ' done' : '') + (highlightTodoId === item.id ? ' highlight' : '');
+    // 行内编辑态（2026-12-02 待办支持编辑）：该行整体替换为编辑表单，不弹层
+    if (editingTodoId === item.id) return buildTodoEditRow(item, el, editDraft);
     const check = document.createElement('button');
     check.className = 'todo-check' + (item.todo!.completed ? ' done' : '');
     check.type = 'button';
@@ -364,20 +458,50 @@ function renderTodoList(): void {
     const meta = document.createElement('div');
     meta.className = 'todo-row-meta';
     const bits: string[] = [];
-    if (item.todo!.dueLabel) bits.push('⏰ ' + item.todo!.dueLabel);
+    // 到期标签随当前日期动态推导（2026-12-03 修复「日期不随时间更新」）：
+    // 有 dueAt 直接用；无 dueAt 遗留条目用 createdAt 现场重算（不写盘）；都取不到回退 dueLabel 原文；
+    // 早于今日零点追加「· 已过期」（纯文本，不引入新颜色）
+    const dueLabelText = todoUtils && typeof todoUtils.formatTodoDueLabel === 'function'
+      ? todoUtils.formatTodoDueLabel(item.todo!)
+      : (item.todo!.dueLabel || '');
+    // 到时间通知（2026-12-07 spec B4）：通知开启（notify !== false 且有数值 dueAt）的未完成待办在 ⏰ 前加 🔔
+    const notifyOn = !item.todo!.completed && item.todo!.notify !== false
+      && typeof (item.todo! as MainTodoData).dueAt === 'number';
+    if (dueLabelText) bits.push((notifyOn ? '🔔 ' : '') + '⏰ ' + dueLabelText);
     if (item.todo!.priority !== 'medium') bits.push('! ' + item.todo!.priority);
     meta.textContent = bits.join(' · ');
     body.appendChild(title);
     if (bits.length) body.appendChild(meta);
-    const undo = document.createElement('button');
-    undo.className = 'todo-row-undo';
-    undo.type = 'button';
-    undo.textContent = '撤销转换';
-    undo.title = '移除待办，恢复为普通剪贴板条目';
-    undo.addEventListener('click', (e) => { e.stopPropagation(); void onUndoConvert(item); });
+    const edit = document.createElement('button');
+    edit.className = 'todo-row-undo todo-row-edit';
+    edit.type = 'button';
+    edit.textContent = '编辑';
+    edit.title = '编辑待办内容';
+    edit.addEventListener('click', (e) => { e.stopPropagation(); editingTodoId = item.id; renderTodoList(); });
+    // 手动待办（2026-12-07 spec A6）：本就不是剪贴板条目转来的，无「撤销转换」语义，改为「删除」
+    // 尾部按钮统一在 check / body / edit 之后挂载（行内顺序 = 勾选、正文、编辑、尾部按钮）
+    let tail: HTMLButtonElement;
+    if (item.origin === 'manual') {
+      const del = document.createElement('button') as HTMLButtonElement;
+      del.className = 'todo-row-undo todo-row-delete';
+      del.type = 'button';
+      del.textContent = '删除';
+      del.title = '删除这条待办';
+      del.addEventListener('click', (e) => { e.stopPropagation(); void onDeleteManualTodo(item); });
+      tail = del;
+    } else {
+      const undo = document.createElement('button') as HTMLButtonElement;
+      undo.className = 'todo-row-undo';
+      undo.type = 'button';
+      undo.textContent = '撤销转换';
+      undo.title = '移除待办，恢复为普通剪贴板条目';
+      undo.addEventListener('click', (e) => { e.stopPropagation(); void onUndoConvert(item); });
+      tail = undo;
+    }
     el.appendChild(check);
     el.appendChild(body);
-    el.appendChild(undo);
+    el.appendChild(edit);
+    el.appendChild(tail);
     return el;
   };
   if (pending.length) {
@@ -395,6 +519,378 @@ function renderTodoList(): void {
     done.forEach(i => listEl.appendChild(build(i)));
   }
   highlightTodoId = null;
+}
+
+/** 待办表单重绘草稿（2026-12-02 编辑态 / 2026-12-07 新建态共用）：实时输入 > 保存值/默认值 */
+interface TodoFormDraft {
+  title: string;
+  dueText: string;
+  priority: MainTodoData['priority'];
+  /** 到时间通知（2026-12-07）：布尔 = 用户已手动改过（以它为准）；undefined = 未改过（重建后按默认规则联动） */
+  notify?: boolean;
+}
+
+/** 读取某个表单行（.editing / .creating）内的实时输入（2026-12-07 自 readTodoEditDraft 抽出，编辑行与新建行共用）。
+ *  通知勾选仅在用户手动改过（input.dataset.touched）时进入草稿——未改过保持 undefined，
+ *  重建后仍按「截止时间可解析即默认勾选」的默认规则联动。 */
+function readTodoFormInputs(
+  row: HTMLElement,
+  fallback: { title: string; dueText: string; priority: MainTodoData['priority'] },
+): TodoFormDraft {
+  const titleInput = row.querySelector('.todo-edit-title') as HTMLInputElement | null;
+  const dueInput = row.querySelector('.todo-edit-due') as HTMLInputElement | null;
+  const prBtns = Array.from(row.querySelectorAll('.todo-edit-pr-btn')) as HTMLButtonElement[];
+  const pr = prBtns.find((b) => b.classList.contains('active'))?.dataset.priority;
+  const notifyCheck = row.querySelector('.todo-edit-notify-check') as HTMLInputElement | null;
+  const notifyTouched = !!(notifyCheck && notifyCheck.dataset.touched === '1');
+  return {
+    title: titleInput ? titleInput.value : fallback.title,
+    dueText: dueInput ? dueInput.value : fallback.dueText,
+    priority: pr === 'low' || pr === 'medium' || pr === 'high' ? pr : fallback.priority,
+    notify: notifyTouched ? notifyCheck!.checked === true : undefined,
+  };
+}
+
+/** 读取当前 DOM 编辑表单的实时输入作为重绘预填草稿（2026-12-02）：
+ *  编辑中条目仍在待办列表时返回草稿（实时输入 > 条目保存值），推送重绘不丢输入；
+ *  条目已删除/转回普通条目时退出编辑态并返回 null（同 id 条目重现也不再回编辑态）；
+ *  表单不在 DOM（如切视图后）返回 null，按条目保存值预填。 */
+function readTodoEditDraft(todos: MainHistoryItem[]): TodoFormDraft | null {
+  if (!editingTodoId) return null;
+  const editingItem = todos.find((i) => i.id === editingTodoId);
+  if (!editingItem) {
+    editingTodoId = null; // 条目已删除/已撤销转换：退出编辑态（同 id 条目重现也不再回编辑态）
+    return null;
+  }
+  const row = listEl.querySelector('.editing') as HTMLElement | null;
+  if (!row) return null;
+  return readTodoFormInputs(row, {
+    title: editingItem.todo!.title,
+    dueText: editingItem.todo!.dueText || '',
+    priority: editingItem.todo!.priority,
+  });
+}
+
+/** 读取当前 DOM 新建表单的实时输入作为重绘预填草稿（2026-12-07 spec A7）：
+ *  与编辑态草稿保留同构：新建中推送重绘不丢输入；表单不在 DOM 返回 null（按默认值预填）。 */
+function readTodoCreateDraft(): TodoFormDraft | null {
+  if (!creatingTodo) return null;
+  const row = listEl.querySelector('.creating') as HTMLElement | null;
+  if (!row) return null;
+  return readTodoFormInputs(row, { title: '', dueText: '', priority: 'medium' });
+}
+
+/** 截止时间输入 → 解析结果（2026-12-07 自 saveTodoEdit 抽出，表单联动与保存共用同一口径）：
+ *  dueText 走 parseTodo 归一化；dueLabel 沿用转待办推导口径；dueAt 仅在可解析（数值）时给出 */
+function resolveTodoDue(dueRaw: string): { dueText: string; dueLabel: string; dueAt?: number } {
+  const dueText = dueRaw.trim();
+  const utils = getTodoUtils();
+  if (!utils) return { dueText, dueLabel: dueText }; // utils 不可用时兜底：原样作展示标签
+  const parsed = utils.parseTodo(dueText);
+  const out: { dueText: string; dueLabel: string; dueAt?: number } = {
+    dueText: parsed.dueText || dueText,
+    dueLabel: parsed.dueLabel,
+  };
+  if (typeof parsed.dueAt === 'number') out.dueAt = parsed.dueAt;
+  return out;
+}
+
+/** 表单实时状态（2026-12-07）：保存回调统一读取，编辑行与新建行共用 */
+interface TodoFormState {
+  titleInput: HTMLInputElement;
+  dueInput: HTMLInputElement;
+  /** 当前选中优先级（随点击实时变化） */
+  priority: MainTodoData['priority'];
+  /** 截止时间解析结果（resolveTodoDue 同口径） */
+  due: { dueText: string; dueLabel: string; dueAt?: number };
+  /** 到时间通知（2026-12-07 F2）：仅截止时间可解析时为布尔（= 当前勾选态）；否则 undefined（载荷不带该字段） */
+  notify: boolean | undefined;
+}
+
+/**
+ * 构建待办表单字段（2026-12-07 自 buildTodoEditRow 抽出，编辑行与新建行共用）：
+ * 标题 / 优先级 picks / 截止时间输入 / 保存取消；空标题禁用保存、Enter 保存、Esc 取消；
+ * 展开后聚焦标题（与既有编辑态行为一致）。
+ * @param {object} cfg 预填值（title/dueText/priority）与保存/取消回调
+ * @return {HTMLElement} .todo-edit-form 表单元素
+ */
+function buildTodoEditForm(cfg: {
+  title: string;
+  dueText: string;
+  priority: MainTodoData['priority'];
+  /** 到时间通知初值（2026-12-07）：touched=true 时以 checked 为准（用户已选择）；否则按默认规则联动 */
+  notifyTouched?: boolean;
+  notifyChecked?: boolean;
+  onSave: (state: TodoFormState) => void;
+  onCancel: () => void;
+}): HTMLElement {
+  const form = document.createElement('div');
+  form.className = 'todo-edit-form';
+  const titleInput = document.createElement('input') as HTMLInputElement;
+  titleInput.className = 'todo-edit-title';
+  titleInput.value = cfg.title;
+  titleInput.placeholder = '待办标题';
+  const dueInput = document.createElement('input') as HTMLInputElement;
+  dueInput.className = 'todo-edit-due';
+  dueInput.value = cfg.dueText;
+  dueInput.placeholder = '截止时间，如「明天 下午3点」，可留空';
+  const picks = document.createElement('div');
+  picks.className = 'todo-edit-priority';
+  let priority = cfg.priority;
+  const prBtns: HTMLButtonElement[] = [];
+  for (const p of ['low', 'medium', 'high'] as const) {
+    const b = document.createElement('button') as HTMLButtonElement;
+    b.type = 'button';
+    b.className = 'todo-edit-pr-btn' + (p === priority ? ' active' : '');
+    b.dataset.priority = p;
+    b.textContent = p === 'low' ? '低' : p === 'medium' ? '中' : '高';
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      priority = p;
+      prBtns.forEach(x => x.classList.toggle('active', x === b));
+    });
+    prBtns.push(b);
+    picks.appendChild(b);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'todo-edit-actions';
+  // 「到时间通知」勾选框（2026-12-07 spec B1）：随截止时间可解析性实时联动；
+  // 可解析 → 可用且未手动改过时默认勾选；不可解析/为空 → 置灰不勾选 + title 提示。
+  const notifyLabel = document.createElement('label');
+  notifyLabel.className = 'todo-edit-notify';
+  const notifyCheck = document.createElement('input') as HTMLInputElement;
+  notifyCheck.type = 'checkbox';
+  notifyCheck.className = 'todo-edit-notify-check';
+  const notifyText = document.createElement('span');
+  notifyText.className = 'todo-edit-notify-text';
+  notifyText.textContent = '到时间通知';
+  notifyLabel.appendChild(notifyCheck);
+  notifyLabel.appendChild(notifyText);
+  let notifyTouched = cfg.notifyTouched === true;
+  let notifyChecked = cfg.notifyChecked === true;
+  if (notifyTouched) notifyCheck.dataset.touched = '1'; // touched 状态随 DOM 走，重绘草稿读取依赖
+  const syncNotify = () => {
+    const parseable = typeof resolveTodoDue(dueInput.value).dueAt === 'number';
+    if (!parseable) {
+      notifyCheck.checked = false;
+      notifyCheck.disabled = true;
+      notifyCheck.title = '填写截止时间后可提醒';
+      notifyLabel.title = '填写截止时间后可提醒';
+      notifyLabel.classList.add('disabled');
+      notifyLabel.classList.remove('checked');
+      return;
+    }
+    notifyCheck.disabled = false;
+    notifyCheck.title = '';
+    notifyLabel.title = '';
+    notifyLabel.classList.remove('disabled');
+    notifyCheck.checked = notifyTouched ? notifyChecked : true;
+    notifyLabel.classList.toggle('checked', notifyCheck.checked === true);
+  };
+  dueInput.addEventListener('input', syncNotify); // 截止时间输入实时联动
+  notifyCheck.addEventListener('change', () => {
+    notifyTouched = true; // 用户手动改过后不再被默认值覆盖
+    notifyChecked = notifyCheck.checked === true;
+    notifyCheck.dataset.touched = '1';
+    notifyLabel.classList.toggle('checked', notifyChecked);
+  });
+  syncNotify();
+  const save = document.createElement('button') as HTMLButtonElement;
+  save.type = 'button';
+  save.className = 'todo-edit-save';
+  save.textContent = '保存';
+  const cancel = document.createElement('button') as HTMLButtonElement;
+  cancel.type = 'button';
+  cancel.className = 'todo-edit-cancel';
+  cancel.textContent = '取消';
+  // 空 title 禁用保存（2026-12-02）：不弹 toast，输入非空即恢复
+  const syncSaveDisabled = () => { save.disabled = titleInput.value.trim().length === 0; };
+  titleInput.addEventListener('input', syncSaveDisabled);
+  syncSaveDisabled();
+  const onSave = () => cfg.onSave({
+    titleInput,
+    dueInput,
+    priority,
+    due: resolveTodoDue(dueInput.value),
+    // 到时间通知（2026-12-07 spec B2）：可解析 → 当前勾选态；不可解析 → undefined（载荷不带该字段）
+    notify: typeof resolveTodoDue(dueInput.value).dueAt === 'number' ? notifyCheck.checked === true : undefined,
+  });
+  const onCancel = () => cfg.onCancel();
+  save.addEventListener('click', (e) => { e.stopPropagation(); onSave(); });
+  cancel.addEventListener('click', (e) => { e.stopPropagation(); onCancel(); });
+  // Enter 保存 / Esc 取消（编辑态输入框内，2026-12-02）
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Enter') { e.preventDefault(); if (titleInput.value.trim()) onSave(); }
+    else if (e.key === 'Escape') { e.stopPropagation(); onCancel(); }
+  };
+  titleInput.addEventListener('keydown', onKey);
+  dueInput.addEventListener('keydown', onKey);
+  actions.appendChild(save);
+  actions.appendChild(cancel);
+  form.appendChild(titleInput);
+  form.appendChild(picks);
+  form.appendChild(dueInput);
+  form.appendChild(notifyLabel);
+  form.appendChild(actions);
+  setTimeout(() => titleInput.focus(), 0);
+  return form;
+}
+
+/** 行内编辑态行（2026-12-02 待办支持编辑）：title / priority / dueText 可改，其余字段原值保留。
+ *  draft（2026-12-02）：重绘保留编辑输入时传入的实时草稿（实时输入 > 条目保存值），不传则按保存值预填。
+ *  表单字段构建共用 buildTodoEditForm（2026-12-07，新建行同款）。 */
+function buildTodoEditRow(
+  item: MainHistoryItem,
+  el: HTMLElement,
+  draft?: TodoFormDraft | null,
+): HTMLElement {
+  const t = item.todo!;
+  el.classList.add('editing');
+  el.appendChild(buildTodoEditForm({
+    title: draft ? draft.title : t.title,
+    dueText: draft ? draft.dueText : (t.dueText || ''),
+    priority: draft ? draft.priority : t.priority,
+    // 编辑态初值（2026-12-07 spec B1）：条目已存 notify 为布尔 → 以它为准且视为已改过；草稿 notify 为布尔同理
+    notifyTouched: draft ? typeof draft.notify === 'boolean' : typeof t.notify === 'boolean',
+    notifyChecked: draft ? draft.notify === true : t.notify === true,
+    onSave: (state) => void saveTodoEdit(item, state),
+    onCancel: () => { editingTodoId = null; renderTodoList(); },
+  }));
+  return el;
+}
+
+/** 保存行内编辑（2026-12-02）：合成完整 todo（completed / createdAt / tags / sourceLine 原值保留）全量覆写。
+ *  state（2026-12-07）：表单实时状态由 buildTodoEditForm 统一产出（due 解析口径共用）。 */
+async function saveTodoEdit(item: MainHistoryItem, state: TodoFormState): Promise<void> {
+  const title = state.titleInput.value.trim();
+  if (!title) return; // 空标题：保存按钮已禁用，此处兜底
+  const todo: MainTodoData = { ...item.todo!, title, priority: state.priority, dueText: state.due.dueText, dueLabel: state.due.dueLabel };
+  // （2026-12-03）dueAt 按新 dueText 重算写入；清空/不可解析时移除旧值，避免展示层用陈旧时间
+  // （2026-12-07 spec B2）可解析 → 写入当前勾选态；不可解析 → 不带 notify 字段
+  if (typeof state.due.dueAt === 'number') {
+    todo.dueAt = state.due.dueAt;
+    todo.notify = state.notify === true;
+  } else {
+    delete todo.dueAt;
+    delete todo.notify;
+  }
+  // （2026-12-07 spec B2）改期清除稍后：新 dueAt 与条目旧 dueAt 不同 → 旧 snoozeUntil 不再有意义
+  if (state.due.dueAt !== (item.todo! as MainTodoData).dueAt) delete todo.snoozeUntil;
+  const r = await window.clipboardAPI.setItemTodo(item.id, todo);
+  if (!r || r.ok === false) {
+    showToast(r && r.error ? r.error : '保存失败');
+    return;
+  }
+  editingTodoId = null;
+  await refresh();
+  if (activePanel === 'todo') renderTodoList();
+}
+
+/** 「＋ 新建待办」入口行（2026-12-07 spec A1/A2）：待办列表首行常驻（空列表也在）；
+ *  点击开合新建表单（再点收起，不产生数据）。 */
+function buildTodoAddBar(): HTMLElement {
+  const bar = document.createElement('div');
+  bar.className = 'todo-add-bar';
+  const btn = document.createElement('button') as HTMLButtonElement;
+  btn.type = 'button';
+  btn.className = 'todo-add-btn';
+  btn.textContent = '＋ 新建待办';
+  btn.title = creatingTodo ? '收起新建表单' : '手动新建一条待办';
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    creatingTodo = !creatingTodo;
+    renderTodoList();
+  });
+  bar.appendChild(btn);
+  return bar;
+}
+
+/** 新建态行（2026-12-07 spec A2）：复用编辑表单字段构建；初始空标题 / medium / 空截止时间，草稿优先。 */
+function buildTodoCreateRow(draft?: TodoFormDraft | null): HTMLElement {
+  const el = document.createElement('div');
+  el.className = 'todo-row creating';
+  el.appendChild(buildTodoEditForm({
+    title: draft ? draft.title : '',
+    dueText: draft ? draft.dueText : '',
+    priority: draft ? draft.priority : 'medium',
+    notifyTouched: draft ? typeof draft.notify === 'boolean' : false,
+    notifyChecked: draft ? draft.notify === true : false,
+    onSave: (state) => void saveTodoCreate(state),
+    onCancel: () => { creatingTodo = false; renderTodoList(); },
+  }));
+  return el;
+}
+
+/** 保存手动新建（2026-12-07 spec A3/A4）：标题非空才落库；成功收起表单并高亮新条目，失败保留表单与输入。
+ *  载荷：完整 MainTodoData（tags 空 / completed false / createdAt 当前时刻）；dueAt 可解析才带。 */
+async function saveTodoCreate(state: TodoFormState): Promise<void> {
+  const title = state.titleInput.value.trim();
+  if (!title) return; // 空标题：保存按钮已禁用，此处兜底
+  if (createTodoSaving) return; // 请求在途：防 Enter 连击重复落库
+  if (typeof window.clipboardAPI.createTodo !== 'function') {
+    showToast('当前版本不支持手动新建待办'); // 旧主进程未提供 IPC：明示而非静默
+    return;
+  }
+  const todo: MainTodoData = {
+    title,
+    priority: state.priority,
+    dueText: state.due.dueText,
+    dueLabel: state.due.dueLabel,
+    tags: [],
+    completed: false,
+    createdAt: Date.now(),
+  };
+  if (typeof state.due.dueAt === 'number') {
+    todo.dueAt = state.due.dueAt;
+    todo.notify = state.notify === true; // （2026-12-07 spec B2）可解析 → 写入勾选态；不可解析不带
+  }
+  createTodoSaving = true;
+  try {
+    const r = await window.clipboardAPI.createTodo(todo);
+    if (!r || r.ok === false) {
+      showToast(r && r.error ? r.error : '新建待办失败'); // 失败：表单与输入保留（spec A4）
+      return;
+    }
+    creatingTodo = false;
+    await refresh(); // 内部按当前视图重绘（表单随之收起）
+    if (activePanel === 'todo' && r.id) {
+      highlightTodoId = r.id; // 高亮新条目（spec A3：出现在「待完成」组顶部；渲染后自清）
+      renderTodoList();
+    }
+  } catch (err) {
+    showToast('新建待办失败');
+    console.warn('[Todo] 手动新建失败:', err && (err as Error).message);
+  } finally {
+    createTodoSaving = false;
+  }
+}
+
+/** 删除手动待办（2026-12-07 spec A6）：removeItem 后 toast「已删除待办 · 撤销」；
+ *  撤销 = 以原 todo 数据重建（createdAt 保留）+ 刷新。普通待办的「撤销转换」不受影响。 */
+async function onDeleteManualTodo(item: MainHistoryItem): Promise<void> {
+  const savedTodo = item.todo!;
+  const r = await window.clipboardAPI.removeItem(item.id);
+  if (r && typeof r === 'object' && !Array.isArray(r) && (r as { ok?: boolean }).ok === false) {
+    showToast('删除失败');
+    return;
+  }
+  await refresh();
+  if (activePanel === 'todo') renderTodoList();
+  showActionToast('已删除待办', '撤销', async () => {
+    if (typeof window.clipboardAPI.createTodo !== 'function') return;
+    try {
+      const res = await window.clipboardAPI.createTodo(savedTodo);
+      if (!res || res.ok === false) {
+        showToast(res && res.error ? res.error : '恢复失败');
+        return;
+      }
+      await refresh();
+      if (activePanel === 'todo') renderTodoList();
+    } catch (err) {
+      showToast('恢复失败');
+      console.warn('[Todo] 撤销删除待办失败:', err && (err as Error).message);
+    }
+  });
 }
 
 // ========== 标签搜索（2026-09-11，[ClipSense] 标签搜索支持） ==========
@@ -551,6 +1047,37 @@ function applyStaticText(): void {
   backTopBtn.title = t('backTop');
   backTopBtn.setAttribute('aria-label', t('backTop'));
 
+  // 类型快捷筛选文案（2026-12-07 spec R12）：筛选入口/浮层/分区标题/直达按钮经 i18n 接管
+  // 注意：applyStaticText 在脚本顶部即被调用，下方 filterTriggerEl 等 const 尚在 TDZ，
+  // 故此处一律经 getElementById 取用（同上方 searchBtnEl 的处理）。
+  const filterTriggerNode = document.getElementById('filterTrigger');
+  if (filterTriggerNode) filterTriggerNode.title = t('filterTitle');
+  const filterPopoverNode = document.getElementById('filterPopover');
+  if (filterPopoverNode) filterPopoverNode.setAttribute('aria-label', t('filterHead'));
+  const filterHeadEl = document.getElementById('filterPopoverHead');
+  if (filterHeadEl) filterHeadEl.textContent = t('filterHead');
+  const typeHeadEl = document.getElementById('typeFilterHead');
+  if (typeHeadEl) typeHeadEl.textContent = t('filterTypeHead');
+  // 时间段/置顶分区标题（2026-12-07 维度扩展，spec R12 同口径）
+  const timeHeadEl = document.getElementById('timeFilterHead');
+  if (timeHeadEl) timeHeadEl.textContent = t('filterTimeHead');
+  const pinHeadEl = document.getElementById('pinFilterHead');
+  if (pinHeadEl) pinHeadEl.textContent = t('filterPinHead');
+  const tagHeadEl = document.getElementById('tagFilterHead');
+  if (tagHeadEl) tagHeadEl.textContent = t('filterTagHead');
+  // 直达按钮组 title（2026-12-07 交互层级修正）：随语言切换经 i18n 接管
+  //（TDZ：applyStaticText 在脚本顶部即被调用，const 引用不可用，走 getElementById 同上方各节点口径）
+  const quickTitlePairs: ReadonlyArray<readonly [string, string]> = [
+    ['typeQuickImage', 'quickImage'],
+    ['typeQuickLink', 'quickLink'], // 链接直达（2026-12-07 调研落地）
+    ['typeQuickFile', 'quickFile'],
+    ['typeQuickPinned', 'quickPinned'],
+  ];
+  for (const [id, key] of quickTitlePairs) {
+    const el = document.getElementById(id);
+    if (el) el.title = t(key);
+  }
+
   // 空状态（如果当前是空列表）
   if (listEl.querySelector('.empty')) {
     refresh();
@@ -611,6 +1138,16 @@ const renderCtx = {
   // T4 空态区分（2026-11-02）：getter 动态回读 searchQuery——renderHistory 空态分支
   // 需要区分「真空历史」与「无匹配」两种空态（spec S6）
   get searchQuery() { return searchQuery; },
+  /**
+   * 筛选态空态区分（2026-12-07，spec R9）：类型或标签筛选生效且搜索词为空时，
+   * renderHistory 空态分支显示「没有符合筛选的条目」+ 清除筛选按钮（而非「暂无剪贴板历史」）。
+   * 搜索词非空时仍走既有 noMatch 分支（perf-opt.dom T4 锁定，不改动）。
+   */
+  get activeFilter() { return (activeTypeFilter !== 'all' || activeTimeFilter !== 'all' || activePinnedFilter !== 'all' || activeTagFilter !== null) && searchQuery.trim() === ''; },
+  // 面板元素显隐（2026-12-07 小M 拍板）：getter 动态回读 panelUiCfg，renderHistory 分组头分支与
+  // buildTagChips 调用点据此生效（renderHistory 原生 ctx 注入口，同 searchQuery/activeFilter 先例）
+  get showDateGroups() { return panelUiCfg.showDateGroups; },
+  get showTagChips() { return panelUiCfg.showTagChips; },
   ignoredTodoIds,
 };
 
@@ -635,6 +1172,8 @@ const renderHandlers: RenderHandlers = {
     await refresh();
   },
   onClearSearch: () => clearSearchQuery(),
+  // 筛选空态「清除筛选」（2026-12-07 spec R9）：清类型 + 标签，不动搜索词
+  onClearFilters: () => clearChipFilters(),
   // 剪贴板转 Todo（2026-12-01）：自动提示由 renderer.ts 委托派发至此
   onAutoTodo: (item) => openTodoConfirm(item),
   onIgnoreTodo: (item) => {
@@ -715,7 +1254,62 @@ function itemDayKey(ts: number): string {
 }
 
 /**
- * 按搜索词过滤历史：
+ * 类型筛选谓词（2026-12-07）：item.type 缺失时按 'text' 处理，
+ * 与 renderer.ts 的 `item.type || 'text'` 同口径。
+ * @param {MainHistoryItem} item 待判定条目
+ * @returns {boolean} 是否通过当前类型筛选
+ */
+function matchesTypeFilter(item: MainHistoryItem): boolean {
+  if (activeTypeFilter === 'all') return true;
+  return (item.type || 'text') === activeTypeFilter;
+}
+
+/** 本地零点（本地时区当天 00:00:00.000 的毫秒时间戳；2026-12-07 时间段筛选边界基线） */
+function localMidnight(ts: number): number {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/**
+ * 时间段筛选谓词（2026-12-07）：today = 本地零点起；week = 今天零点 - (7-1) 天，
+ * 即第 7 天 23:59:59 在内、第 8 天 00:00:00 起在外。timestamp 缺失/非法按 0 处理
+ * （任何窗口外，仅 'all' 下显示——防御旧数据，不臆造时间）。
+ * @param {MainHistoryItem} item 待判定条目
+ * @returns {boolean} 是否通过当前时间段筛选
+ */
+function matchesTimeFilter(item: MainHistoryItem): boolean {
+  if (activeTimeFilter === 'all') return true;
+  const ts = typeof item.timestamp === 'number' && Number.isFinite(item.timestamp) ? item.timestamp : 0;
+  if (ts <= 0) return false;
+  if (activeTimeFilter === 'today') return ts >= localMidnight(Date.now());
+  return ts >= localMidnight(Date.now()) - (TIME_FILTER_WEEK_DAYS - 1) * 86400000;
+}
+
+/**
+ * 置顶筛选谓词（2026-12-07）：'pinned-only' 时只放行 pinned 条目（storage.ts pinned 字段）。
+ * @param {MainHistoryItem} item 待判定条目
+ * @returns {boolean} 是否通过当前置顶筛选
+ */
+function matchesPinnedFilter(item: MainHistoryItem): boolean {
+  if (activePinnedFilter === 'all') return true;
+  return item.pinned === true;
+}
+
+/**
+ * 标签筛选谓词：activeTagFilter 为空恒通过；非空要求条目 tags 包含该 id。
+ * @param {MainHistoryItem} item 待判定条目
+ * @returns {boolean} 是否通过当前标签筛选
+ */
+function matchesTagFilter(item: MainHistoryItem): boolean {
+  if (!activeTagFilter) return true;
+  // 闭包不保留 let 窄化；filter 同步执行，运行时与 .js 完全一致（含 includes(null) 返 false 的理论分支）
+  return Array.isArray(item.tags) && item.tags.includes(activeTagFilter);
+}
+
+/**
+ * 按搜索词过滤历史（2026-12-07 自 filterHistory 抽出：置顶区与普通区共用同一套
+ * 搜索语义，保证两者口径一致；搜索逻辑逐字保留，仅作用对象参数化）：
  * 1) `date:` 前缀 → 第一个词必须是日期（今天/昨天/YY-MM-DD/YYYY-MM-DD/YYYY），
  *    不是日期 → 无匹配；是日期 → 剩余词继续内容过滤（可组合：date:昨天 评审、
  *    date:今天 10:30 —— 内容不含时附带匹配入库时间串，实现按时间定位）
@@ -724,22 +1318,18 @@ function itemDayKey(ts: number): string {
  * 3) 输入整体是日期串（YYYY-MM-DD / MM-DD）→ 自动按日期过滤
  * 4) 其余按内容文本匹配，OR 标签显示名子串（搜「验证码」能出 otp 标签条目），
  *    再 OR 入库时间串
+ * 入口处先套用标签筛选（activeTagFilter），再叠加搜索词条件。
+ * @param {MainHistoryItem[]} input 待筛选条目（调用方已按置顶/普通分区）
+ * @returns {MainHistoryItem[]} 通过筛选的条目（保持输入顺序）
  */
-function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
-  // FR7 置顶豁免（2026-11-11）：置顶条目恒显示（钉住即所见），筛选只作用于普通区
-  const pinned = history.filter((i) => i.pinned);
-  let list = history.filter((i) => !i.pinned);
-  // 标签筛选（前置交集）：标签 ∩ 搜索子串 ∩ date:（2026-09-09 自动打标签）
-  if (activeTagFilter) {
-    // 闭包不保留 let 窄化；filter 同步执行，运行时与 .js 完全一致（含 includes(null) 返 false 的理论分支）
-    list = list.filter(item => Array.isArray(item.tags) && item.tags.includes(activeTagFilter!));
-  }
+function applyTagAndSearchFilter(input: MainHistoryItem[]): MainHistoryItem[] {
+  let list = input.filter(item => matchesTagFilter(item));
   const q = searchQuery.toLowerCase().trim();
-  if (!q) return pinned.concat(list);
+  if (!q) return list;
 
   // #tag 前缀解析（2026-09-11）：与 date: 交集组合（如 `#验证码 date:昨天`）
   const { tagIds, textQ: tagRest, invalid } = parseTagQuery(q);
-  if (invalid) return pinned; // 未知 #tag = 普通区无匹配，置顶区恒显示（FR7）
+  if (invalid) return []; // 未知 #tag = 无匹配（2026-12-07：置顶不再豁免，返回空由调用方统一处理）
 
   let dateCond: DateQuery | null = null;
   let textQ = tagRest;
@@ -749,7 +1339,7 @@ function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
     const firstToken = rest.split(/\s+/)[0] || '';
     const dateParsed = parseDateQuery(firstToken);
     // date: 模式必须日期开头，非日期 = 无匹配（2026-09-03 用户定）
-    if (!dateParsed) return pinned;
+    if (!dateParsed) return [];
     dateCond = dateParsed;
     // 剩余词作为内容过滤（可为空 = 只按日期）
     textQ = rest.slice(firstToken.length).trim();
@@ -759,7 +1349,7 @@ function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
   }
 
   // 条件交集：date:（若在）∩ #tag（若在）∩ 内容/时间/标签名子串（若在）
-  return pinned.concat(list.filter(item => {
+  return list.filter(item => {
     if (dateCond) {
       if (dateCond.key) {
         if (itemDayKey(item.timestamp) !== dateCond.key) return false;
@@ -789,20 +1379,46 @@ function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
     const fullTime = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ` +
       `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
     return fullTime.includes(textQ);
-  }));
-  // TODO（标签自动补全，可选加分项，2026-09-11 暂不实现）：输入框 value 以 # 结尾或
-  // 正在输入 # 后片段时，浮层列出 12 类标签中文名（TAG_ORDER × t(tagI18nKey(id))），
-  // Tab/点击填充为 `#<显示名> `。实现位置：searchInput keydown（Tab 拦截）+ 绝对定位
-  // 浮层元素（须挂 header 内 no-drag 区，点击 mousedown preventDefault 防输入框 blur
-  // 误收起）。约束：零依赖、innerHTML 全量重建、不改伪 blur/Escape/焦点链路。
+  });
 }
+
+/**
+ * 历史列表筛选总入口（2026-12-07 重构）：
+ * 置顶区与普通区走**同一套筛选谓词**（类型 ∧ 标签 ∧ 搜索词），
+ * 通过筛选的置顶条目仍留在置顶区（返回值前段），不降级到普通区。
+ *
+ * 口径变更说明（小M 2026-12-07 拍板「置顶的条目如果符合筛选就参与」）：
+ * 此前置顶条目无条件豁免筛选（2026-11-11 FR7）；现改为符合筛选才显示。
+ * 返回顺序保持 [置顶通过者…, 普通通过者…]，renderer.ts 的置顶分区渲染据此不变。
+ *
+ * @param {MainHistoryItem[]} history 完整历史（未过滤）
+ * @returns {MainHistoryItem[]} 通过筛选的条目，置顶在前
+ */
+function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
+  // 手动待办（2026-12-07 spec A5）仅待办视图可见：剪贴板列表/筛选/搜索/粘贴一律排除
+  const visible = history.filter((item) => item.origin !== 'manual');
+  // 五维度交集（2026-12-07 扩展）：类型 ∧ 时间段 ∧ 置顶 ∧ 标签 ∧ 搜索词
+  const passing = visible.filter(item =>
+    matchesTypeFilter(item) && matchesTimeFilter(item) && matchesPinnedFilter(item));
+  const pinned = applyTagAndSearchFilter(passing.filter((i) => i.pinned));
+  const normal = applyTagAndSearchFilter(passing.filter((i) => !i.pinned));
+  return pinned.concat(normal);
+}
+
+// TODO（标签自动补全，可选加分项，2026-09-11 暂不实现）：输入框 value 以 # 结尾或
+// 正在输入 # 后片段时，浮层列出 12 类标签中文名（TAG_ORDER × t(tagI18nKey(id))），
+// Tab/点击填充为 `#<显示名> `。实现位置：searchInput keydown（Tab 拦截）+ 绝对定位
+// 浮层元素（须挂 header 内 no-drag 区，点击 mousedown preventDefault 防输入框 blur
+// 误收起）。约束：零依赖、innerHTML 全量重建、不改伪 blur/Escape/焦点链路。
 
 /**
  * 更新 header 辅助行统计（2026-09-30：底部 .stats 统计行已移除，
  * 计数唯一展示位收敛为 header #headerMeta）
  */
 function updateStats(): void {
-  const total = fullHistory.length;
+  // 手动待办（2026-12-07 spec A5）不计入「共 N 条」：total 与 latest 都只看剪贴板条目
+  const clipItems = fullHistory.filter((item) => item.origin !== 'manual');
+  const total = clipItems.length;
   // Header 辅助行（方案 A，2026-09-28）：「共 N 条 · 上次复制时间」。
   // 数据源：total = fullHistory.length；rel = history[0].timestamp
   // 相对时间（3 分钟前/2 小时前/昨天）。防御式取用：旧 DOM 桩 harness（new Function
@@ -811,8 +1427,14 @@ function updateStats(): void {
   // meta 文字改写独立内层 span（index.html 同步补 <span id="headerMetaText">）。
   const metaEl = document.getElementById('headerMetaText');
   if (metaEl) {
-    const latest = fullHistory[0];
-    if (latest && typeof formatRelativeTime === 'function') {
+    const latest = clipItems[0];
+    // 筛选态计数（2026-12-07 spec R11 / D-04）：类型或标签筛选生效时显示「已筛出 x / N」。
+    // 词条复用既有 statFiltered（此前定义了但零调用）；不新引入计数字段名
+    //（tests/header-hover.wiring.dom.test.js I3 守卫：本文件不得出现历史遗留的计数变量名）。无筛选时保持 headerMeta 原格式逐字不变。
+    if (hasActiveChipFilter()) {
+      const shown = filterHistory(fullHistory).length;
+      metaEl.textContent = t('statFiltered', shown, total);
+    } else if (latest && typeof formatRelativeTime === 'function') {
       const rel = formatRelativeTime(latest.timestamp, Date.now(), getLang());
       metaEl.textContent = rel ? t('headerMeta', total, rel) : `${total}`;
     } else {
@@ -833,9 +1455,16 @@ let _activeStatsTab = 'level'; // 当前激活 tab（悬停切换护栏：流光
 function applyStatsSummary(s: { level: number; title: string; nextNeed: number; progress: number;
   todayCopy: number; todayPaste: number; streakCurrent: number; streakBest: number; totalCopy?: number; exp?: number;
   last7?: Array<{ key: string; copy: number; paste: number }> }): void {
-  // footer 徽章常驻显示
+  // footer 徽章常驻显示（2026-12-07 面板元素配置：showStatsBadge=false 时徽章不显示，
+  // 仅徽章自身显隐状态机（stats-show 类）回退，stats 推送/轮询与 headerMeta 计数不受影响）
   const badge = document.getElementById('statsBadge');
-  if (badge) badge.classList.add('stats-show');
+  if (badge) {
+    if (panelUiCfg.showStatsBadge === false) {
+      badge.classList.remove('stats-show');
+    } else {
+      badge.classList.add('stats-show');
+    }
+  }
 
   // 数据绑定（新 DOM 元素 ID）
   // 今日瓦片数值 id（变更时触发瓦片打卡跳动；首推 dataset.previousText=null 不跳）
@@ -1098,6 +1727,12 @@ function computeEnabledTagIds(): Set<string> | null {
  * chip 集 = fullHistory 实际存在标签 ∩ enabled 设置；「全部」恒在；无 chip 时整体 hidden。
  */
 function renderTagFilter(): void {
+  // 类型分区与标签分区是独立维度（2026-12-07 spec R1）：先渲染类型分区，
+  // 保证下方「无可用标签 → 提前 return」的路径不会跳过它（否则浮层重新变空，D-05 回归）。
+  // 2026-12-07 维度扩展：时间段/置顶分区同为恒显示的独立分区，一并前置渲染。
+  renderTypeFilter();
+  renderTimeFilter();
+  renderPinnedFilter();
   if (!tagFilterEl) return;
   const present = new Set<string>();
   for (const item of fullHistory) {
@@ -1117,10 +1752,12 @@ function renderTagFilter(): void {
     tagFilterEl.hidden = true;
     tagFilterEl.classList.add('collapsed');
     tagFilterEl.innerHTML = '';
+    syncTagSectionHeadHidden(true); // 标签分区标题随之隐藏（类型分区仍在，浮层不为空）
     return;
   }
   tagFilterEl.hidden = false;
   tagFilterEl.classList.remove('collapsed');
+  syncTagSectionHeadHidden(false);
   tagFilterEl.innerHTML = ''; // 全量重建
   const mkChip = (id: string | null, label: string): HTMLButtonElement => {
     const chip = document.createElement('button');
@@ -1134,12 +1771,137 @@ function renderTagFilter(): void {
   for (const id of ids) {
     tagFilterEl.appendChild(mkChip(id, getTagDisplayName(id) || t(tagI18nKey(id))));
   }
-  // 头部紧凑 B 方案：筛选徽标同步当前筛选态
+  // 头部紧凑 B 方案：筛选徽标同步当前筛选态（2026-12-07 抽为 syncFilterBadge：类型 + 标签 + 直达按钮统一同步）
+  syncFilterBadge();
+}
+
+/**
+ * 同步浮层内「标签」分区标题的显隐：标签分区无 chip 时标题一并隐藏，
+ * 避免浮层里出现一个下面空着的标题（2026-12-07 类型分区加入后的联动）。
+ * @param {boolean} hidden 是否隐藏标签分区标题
+ */
+function syncTagSectionHeadHidden(hidden: boolean): void {
+  const head = document.getElementById('tagFilterHead');
+  if (head) head.hidden = hidden;
+}
+
+/**
+ * 是否有 chip 类筛选生效（类型 ≠ 全部 或 标签非空）。搜索词不计入。
+ * @returns {boolean} 类型或标签筛选是否生效
+ */
+function hasActiveChipFilter(): boolean {
+  return activeTypeFilter !== 'all' || activeTimeFilter !== 'all'
+    || activePinnedFilter !== 'all' || activeTagFilter !== null;
+}
+
+/**
+ * 类型筛选显示名（经 i18n）。
+ * @param {HistoryTypeFilter} type 类型筛选值
+ * @returns {string} 本地化显示名
+ */
+function typeFilterLabel(type: HistoryTypeFilter): string {
+  const entry = TYPE_FILTER_ORDER.find(e => e.type === type);
+  return t(entry ? entry.i18nKey : 'typeAll');
+}
+
+/** 时间段筛选显示名（经 i18n，2026-12-07）。 */
+function timeFilterLabel(range: HistoryTimeFilter): string {
+  const entry = TIME_FILTER_ORDER.find(e => e.range === range);
+  return t(entry ? entry.i18nKey : 'timeAll');
+}
+
+/** 置顶筛选显示名（经 i18n，2026-12-07）。 */
+function pinnedFilterLabel(mode: HistoryPinnedFilter): string {
+  const entry = PIN_FILTER_ORDER.find(e => e.mode === mode);
+  return t(entry ? entry.i18nKey : 'pinAll');
+}
+
+/**
+ * 统一同步筛选态的外部表现（2026-12-07 spec R3 / R5 / R12；2026-12-07 交互层级修正）：
+ * - 筛选徽标：有筛选 → 分段「类型 · 时间 · 置顶 · 标签」；无筛选 → 「筛选」（入口语义，
+ *   不再用「全部」——「全部」无法代表时间/置顶维度，语义含糊）
+ * - 直达按钮组（图片/文件/置顶）：各自 aria-pressed + active 类，与浮层对应 chip 同态双视图
+ * - 徽标与直达按钮任一处都不会单独持有状态，状态源始终是 activeType/Time/Pinned/TagFilter
+ */
+function syncFilterBadge(): void {
+  // 徽标分段（2026-12-07 扩展）：类型 · 时间 · 置顶 · 标签，各段非空才拼入
+  const typePart = activeTypeFilter !== 'all' ? typeFilterLabel(activeTypeFilter) : '';
+  const timePart = activeTimeFilter !== 'all' ? timeFilterLabel(activeTimeFilter) : '';
+  const pinPart = activePinnedFilter !== 'all' ? pinnedFilterLabel(activePinnedFilter) : '';
+  const tagPart = activeTagFilter
+    ? (getTagDisplayName(activeTagFilter) || t(tagI18nKey(activeTagFilter)))
+    : '';
   if (filterBadgeEl) {
-    filterBadgeEl.textContent = activeTagFilter
-      ? (getTagDisplayName(activeTagFilter) || t(tagI18nKey(activeTagFilter)))
-      : t('filterAll');
-    if (filterTriggerEl) filterTriggerEl.classList.toggle('has-filter', activeTagFilter !== null);
+    filterBadgeEl.textContent = [typePart, timePart, pinPart, tagPart].filter(Boolean).join(' · ') || t('filterEntry');
+    if (filterTriggerEl) filterTriggerEl.classList.toggle('has-filter', hasActiveChipFilter());
+  }
+  // 直达按钮组同步（2026-12-07 交互层级修正）：四个按钮各自与浮层 chip 同态
+  // 2026-12-07 调研落地：链接直达的「on」态 = activeTagFilter === 'link'（与浮层「链接」chip 同态）
+  const quickSyncs: ReadonlyArray<{ el: HTMLButtonElement | null; on: boolean; titleKey: string }> = [
+    { el: typeQuickBtnEl, on: activeTypeFilter === 'image', titleKey: 'quickImage' },
+    { el: typeQuickLinkBtnEl, on: activeTagFilter === 'link', titleKey: 'quickLink' },
+    { el: typeQuickFileBtnEl, on: activeTypeFilter === 'file', titleKey: 'quickFile' },
+    { el: typeQuickPinnedBtnEl, on: activePinnedFilter === 'pinned-only', titleKey: 'quickPinned' },
+  ];
+  for (const q of quickSyncs) {
+    if (!q.el) continue;
+    q.el.classList.toggle('active', q.on);
+    q.el.setAttribute('aria-pressed', String(q.on));
+    q.el.title = t(q.titleKey);
+  }
+}
+
+/**
+ * 渲染类型分区（2026-12-07 spec R1）：全量重建 + 容器委托。
+ * chip 恒显示（不依赖历史里是否存在该类型）；容器 #typeFilter 是 #tagFilter 的兄弟，
+ * 故既有 tagFilter.children 结构不受影响。
+ */
+function renderTypeFilter(): void {
+  if (!typeFilterEl) return;
+  typeFilterEl.innerHTML = ''; // 全量重建
+  for (const entry of TYPE_FILTER_ORDER) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'tag-filter-chip' + (activeTypeFilter === entry.type ? ' active' : '');
+    chip.dataset.type = entry.type;
+    chip.textContent = t(entry.i18nKey);
+    chip.setAttribute('aria-pressed', String(activeTypeFilter === entry.type));
+    typeFilterEl.appendChild(chip);
+  }
+}
+
+/**
+ * 渲染时间段分区（2026-12-07 维度扩展）：与类型分区同构——全量重建 + 容器委托 +
+ * chip 恒显示；容器 #timeFilter 是 #typeFilter 的兄弟，同一套 .tag-filter-chip 视觉。
+ */
+function renderTimeFilter(): void {
+  if (!timeFilterEl) return;
+  timeFilterEl.innerHTML = ''; // 全量重建
+  for (const entry of TIME_FILTER_ORDER) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'tag-filter-chip' + (activeTimeFilter === entry.range ? ' active' : '');
+    chip.dataset.range = entry.range;
+    chip.textContent = t(entry.i18nKey);
+    chip.setAttribute('aria-pressed', String(activeTimeFilter === entry.range));
+    timeFilterEl.appendChild(chip);
+  }
+}
+
+/**
+ * 渲染置顶分区（2026-12-07 维度扩展）：同 renderTimeFilter 同构，data-mode 区分。
+ */
+function renderPinnedFilter(): void {
+  if (!pinFilterEl) return;
+  pinFilterEl.innerHTML = ''; // 全量重建
+  for (const entry of PIN_FILTER_ORDER) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'tag-filter-chip' + (activePinnedFilter === entry.mode ? ' active' : '');
+    chip.dataset.mode = entry.mode;
+    chip.textContent = t(entry.i18nKey);
+    chip.setAttribute('aria-pressed', String(activePinnedFilter === entry.mode));
+    pinFilterEl.appendChild(chip);
   }
 }
 
@@ -1165,6 +1927,7 @@ function applyTagSettings(settings: RendererTagSettings | null): void {
     activeTagFilter = null;
   }
   renderTagFilter();
+  rebuildQuickAccessButtons(); // 2026-12-07 调研落地：link 标签停用/恢复后直达按钮组随之重建
   renderActiveList(filterHistory(fullHistory));
   updateStats();
 }
@@ -1211,11 +1974,26 @@ function renderConfirmDue(): void {
     confirmDueRow.hidden = true;
     confirmCtx.todo.dueText = '';
     confirmCtx.todo.dueLabel = '';
-    return;
+    delete confirmCtx.todo.dueAt; // （2026-12-03）清除到期时同步移除绝对时间，避免提交陈旧 dueAt
+    return; // 勾选框在行内，随行一起隐藏
   }
   confirmDueRow.hidden = false;
   confirmDueChip.textContent = label;
   confirmDueChip.title = confirmCtx.todo.dueText;
+  syncConfirmNotify();
+}
+
+/** 确认卡片「到时间通知」联动（2026-12-07 spec B3）：每次重新识别时间/切换行选择重置为默认勾选；
+ *  时间不可解析（无数值 dueAt，如「13月40日」）→ 置灰不勾选（与表单规则 B1 同口径，不给虚假承诺）。 */
+function syncConfirmNotify(): void {
+  if (!confirmNotifyCheck || !confirmNotifyPick) return;
+  const parseable = typeof confirmCtx?.todo.dueAt === 'number';
+  confirmNotifyCheck.disabled = !parseable;
+  confirmNotifyCheck.checked = parseable;
+  confirmNotifyCheck.title = parseable ? '' : '填写截止时间后可提醒';
+  confirmNotifyPick.title = parseable ? '' : '填写截止时间后可提醒';
+  confirmNotifyPick.classList.toggle('disabled', !parseable);
+  confirmNotifyPick.classList.toggle('checked', parseable);
 }
 
 function renderConfirmMulti(text: string, utils: TodoUtilsApi): void {
@@ -1266,6 +2044,9 @@ async function onConfirmTodo(): Promise<void> {
   const ctx = confirmCtx;
   ctx.todo.title = confirmTitleInput.value.trim() || ctx.todo.title;
   ctx.todo.sourceLine = ctx.lineIndex;
+  // 到时间通知（2026-12-07 spec B3）：有时间且未移除 → 写入勾选态；否则不带 notify 字段
+  if (confirmDueRow.hidden || typeof ctx.todo.dueAt !== 'number') delete ctx.todo.notify;
+  else ctx.todo.notify = !!(confirmNotifyCheck && confirmNotifyCheck.checked);
   closeTodoConfirm();
   const r = await window.clipboardAPI.setItemTodo(ctx.item.id, ctx.todo);
   if (!r || r.ok === false) {
@@ -1374,6 +2155,22 @@ const searchCollapseEl = document.getElementById('searchCollapse');
 const filterTriggerEl = document.getElementById('filterTrigger');
 const filterBadgeEl = document.getElementById('filterBadge');
 const filterPopoverEl = document.getElementById('filterPopover');
+// 类型快捷筛选（2026-12-07）：类型分区容器 + 命令带图片直达按钮
+const typeFilterEl = document.getElementById('typeFilter');
+// 时间段/置顶分区容器（2026-12-07 维度扩展）：与 #typeFilter 同为 #tagFilter 的兄弟（filter-popover 内）
+const timeFilterEl = document.getElementById('timeFilter');
+const pinFilterEl = document.getElementById('pinFilter');
+// 直达按钮组（2026-12-07 交互层级修正）：图片/链接/文件/置顶四个语义直达按钮，
+// 各自与浮层对应 chip 同态双视图；文本是默认态不设直达，时间是范围筛选留在浮层
+// 2026-12-07 调研落地：链接递补直达（复用 link 标签规则筛选），文件/置顶默认不展示（托盘可配）
+const typeQuickBtnEl = document.getElementById('typeQuickImage') as HTMLButtonElement | null;
+const typeQuickLinkBtnEl = document.getElementById('typeQuickLink') as HTMLButtonElement | null;
+const typeQuickFileBtnEl = document.getElementById('typeQuickFile') as HTMLButtonElement | null;
+const typeQuickPinnedBtnEl = document.getElementById('typeQuickPinned') as HTMLButtonElement | null;
+// 筛选直达项配置（2026-12-07 调研落地）：托盘「界面·筛选直达项」可配；
+// 初值即默认值（图片/链接开、文件/置顶关），启动拉取后按配置修正（2026-12-07）
+const QUICK_ACCESS_DEFAULT = { image: true, link: true, file: false, pinned: false } as const;
+let quickAccessCfg: { image: boolean; link: boolean; file: boolean; pinned: boolean } = { ...QUICK_ACCESS_DEFAULT };
 let searchExpanded = false; // 命令带搜索展开态（折叠态隐藏输入框，仅显 ⌕）
 // 兼容别名：search-ux.dom.test.js 的 harness 通过 eval 读取 searchOpen 观测展开态。
 // 2026-12-01 B 方案后展开态由 searchExpanded 承载，此处保持同步以维持既有回归测试可读。
@@ -1561,6 +2358,145 @@ if (filterTriggerEl) {
     setFilterPopover(!filterPopoverOpen);
   });
 }
+
+// 类型快捷筛选（2026-12-07 spec R2；2026-12-07 交互层级修正扩为三按钮组）：
+// 命令带直达按钮——点一次筛中、再点取消回「全部」（与浮层 chip 行为一致）。
+// pointerdown preventDefault 同筛选触发器（避免焦点转移触发搜索框 blur 收起链路）。
+function bindTypeQuickBtn(btn: HTMLButtonElement | null, toggle: () => void): void {
+  if (!btn) return;
+  btn.addEventListener('pointerdown', (e) => e.preventDefault());
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggle();
+  });
+}
+bindTypeQuickBtn(typeQuickBtnEl, () => setTypeFilter(activeTypeFilter === 'image' ? 'all' : 'image'));
+// 链接直达（2026-12-07 调研落地）：复用 link 标签规则筛选（与浮层「链接」chip 同态双视图），
+// 再点取消回「全部」；与图片/文件直达同态：点一次筛中、再点取消
+bindTypeQuickBtn(typeQuickLinkBtnEl, () => {
+  activeTagFilter = (activeTagFilter === 'link') ? null : 'link';
+  renderTagFilter();
+  syncFilterBadge();
+  renderActiveList(filterHistory(fullHistory));
+  if (headerHoverUi) headerHoverUi.markListRebuilt(); // 列表重建后的帧内不做 FLIP（只瞬切）
+  dockEffect.handleRendered();
+  updateStats();
+});
+bindTypeQuickBtn(typeQuickFileBtnEl, () => setTypeFilter(activeTypeFilter === 'file' ? 'all' : 'file'));
+bindTypeQuickBtn(typeQuickPinnedBtnEl, () => setPinnedFilter(activePinnedFilter === 'pinned-only' ? 'all' : 'pinned-only'));
+
+/**
+ * 按配置重建直达按钮组（2026-12-07 调研落地）：配置关的按钮不渲染（display:none）。
+ * 链接按钮额外受标签可用性门控：link 标签被停用或总开关关闭时不渲染（与浮层 chip 口径一致）。
+ * 正在激活的筛选若对应按钮被撤下，同步清空该筛选并刷新列表（配置广播路径）。
+ */
+function rebuildQuickAccessButtons(): void {
+  const enabled = computeEnabledTagIds(); // null = 标签设置未拉取，降级视为可用
+  const linkAvailable = enabled === null ? true : enabled.has('link');
+  const buttons: ReadonlyArray<{ el: HTMLButtonElement | null; show: boolean }> = [
+    { el: typeQuickBtnEl, show: quickAccessCfg.image === true },
+    { el: typeQuickLinkBtnEl, show: quickAccessCfg.link === true && linkAvailable },
+    { el: typeQuickFileBtnEl, show: quickAccessCfg.file === true },
+    { el: typeQuickPinnedBtnEl, show: quickAccessCfg.pinned === true },
+  ];
+  for (const b of buttons) {
+    if (!b.el) continue;
+    b.el.style.display = b.show ? '' : 'none';
+  }
+  // 被撤按钮的激活筛选清理（2026-12-07）：配置广播实时重建时不留「看不见的筛选」
+  if (activeTypeFilter === 'image' && quickAccessCfg.image !== true) setTypeFilter('all');
+  if (activeTypeFilter === 'file' && quickAccessCfg.file !== true) setTypeFilter('all');
+  if (activePinnedFilter === 'pinned-only' && quickAccessCfg.pinned !== true) setPinnedFilter('all');
+  if (activeTagFilter === 'link' && (quickAccessCfg.link !== true || !linkAvailable)) {
+    activeTagFilter = null;
+    renderTagFilter();
+    syncFilterBadge();
+    renderActiveList(filterHistory(fullHistory));
+    if (headerHoverUi) headerHoverUi.markListRebuilt();
+    dockEffect.handleRendered();
+    updateStats();
+  }
+}
+
+/**
+ * 应用筛选直达项配置（2026-12-07 调研落地）：启动拉取 / 托盘广播共用入口；
+ * 防御性归一（非法/缺省回落默认：图片/链接开、文件/置顶关）后重建按钮组。
+ */
+function applyQuickAccessConfig(cfg: { image?: boolean; link?: boolean; file?: boolean; pinned?: boolean } | null): void {
+  const src = (cfg && typeof cfg === 'object') ? cfg : null;
+  quickAccessCfg = {
+    image: (src ? src.image : undefined) !== false,
+    link: (src ? src.link : undefined) !== false,
+    file: (src ? src.file : undefined) === true,
+    pinned: (src ? src.pinned : undefined) === true,
+  };
+  rebuildQuickAccessButtons();
+}
+
+// 启动即按默认值收敛按钮组（防 HTML 预置四按钮闪现），配置拉取后再修正（2026-12-07）
+rebuildQuickAccessButtons();
+
+/**
+ * 清除全部 chip 类筛选（2026-12-07 spec R9）：清类型与标签，**不动搜索词**。
+ * 供筛选空态的「清除筛选」按钮回调（renderCtx → handlers.onClearFilters）。
+ */
+function clearChipFilters(): void {
+  activeTypeFilter = 'all';
+  activeTimeFilter = 'all'; // 2026-12-07 维度扩展：清除筛选覆盖时间段/置顶
+  activePinnedFilter = 'all';
+  activeTagFilter = null;
+  renderTagFilter();
+  renderTimeFilter();
+  renderPinnedFilter();
+  renderActiveList(filterHistory(fullHistory));
+  if (headerHoverUi) headerHoverUi.markListRebuilt();
+  dockEffect.handleRendered();
+  updateStats();
+}
+
+/**
+ * 设置类型筛选并刷新列表（2026-12-07 spec R4）：
+ * 与标签、搜索为独立维度（交集），不清除标签筛选。
+ * @param {HistoryTypeFilter} type 目标类型；'all' = 取消类型筛选
+ */
+function setTypeFilter(type: HistoryTypeFilter): void {
+  activeTypeFilter = type;
+  renderTypeFilter();
+  syncFilterBadge();
+  renderActiveList(filterHistory(fullHistory));
+  if (headerHoverUi) headerHoverUi.markListRebuilt(); // 列表重建后的帧内不做 FLIP（只瞬切）
+  dockEffect.handleRendered(); // 状态对齐
+  updateStats();
+}
+
+/**
+ * 设置时间段筛选并刷新列表（2026-12-07 维度扩展）：与类型/标签/搜索为独立维度
+ * （交集），不清除其它筛选。
+ * @param {HistoryTimeFilter} range 目标时段；'all' = 取消时间段筛选
+ */
+function setTimeFilter(range: HistoryTimeFilter): void {
+  activeTimeFilter = range;
+  renderTimeFilter();
+  syncFilterBadge();
+  renderActiveList(filterHistory(fullHistory));
+  if (headerHoverUi) headerHoverUi.markListRebuilt();
+  dockEffect.handleRendered();
+  updateStats();
+}
+
+/**
+ * 设置置顶筛选并刷新列表（2026-12-07 维度扩展）：独立维度语义同 setTimeFilter。
+ * @param {HistoryPinnedFilter} mode 目标模式；'all' = 取消置顶筛选
+ */
+function setPinnedFilter(mode: HistoryPinnedFilter): void {
+  activePinnedFilter = mode;
+  renderPinnedFilter();
+  syncFilterBadge();
+  renderActiveList(filterHistory(fullHistory));
+  if (headerHoverUi) headerHoverUi.markListRebuilt();
+  dockEffect.handleRendered();
+  updateStats();
+}
 // 点击浮层外关闭（capture 阶段，先于列表条目的点击处理器；浮层内点击不关）
 document.addEventListener('pointerdown', (e) => {
   if (!filterPopoverOpen) return;
@@ -1570,13 +2506,15 @@ document.addEventListener('pointerdown', (e) => {
   closeFilterPopover();
 }, true);
 
-// 面板任意处按下 → 按需启用键盘焦点（2026-09-10 实机 BUG1「Ctrl+F 不响应」修复）：
-// 不夺焦架构下键盘事件只在面板持焦后可达，此前仅搜索框/图标两条路径启用——用户
-// 唤出后直接按 Ctrl+F 或点击列表再按，物理不可达。现扩展为面板任意 pointerdown
-// 都走 focusSearch（幂等：setFocusable(true)+focus+webContents.focus 重复调用无
-// 副作用）。不夺焦承诺不变：Alt+V 唤出仍不自动聚焦，仅用户显式点击面板才启用；
-// 双击粘贴由 paste-bridge 双击瞬间重抓目标前台，不受影响（实机回归项）。
-document.addEventListener('pointerdown', () => {
+// 面板按下 → 按需启用键盘焦点（2026-12-01 双击夺焦修复）：
+// 列表区域是双击粘贴的手势区，第一次点击就把 Windows 前台抢成面板 → 目标窗口
+// （WorkBuddy 输入框）失焦，第二次点击的 Ctrl+V 注入落空。主面板常态
+// WS_EX_NOACTIVATE，这里对列表点击直接跳过 focusSearch，前台始终留在目标窗口。
+// 其它区域（header/按钮/非列表空白）点击仍走 focusSearch：临时移除 NOACTIVATE
+// 并聚焦渲染层，保留 Ctrl+F / 输入法可达（历史 BUG1 的修复意图不丢）。
+document.addEventListener('pointerdown', (e) => {
+  const target = e.target as Node | null;
+  if (target && listEl.contains(target)) return;
   window.clipboardAPI.focusSearch();
 });
 
@@ -1590,11 +2528,52 @@ document.addEventListener('pointerdown', () => {
 // （与 searchBtn pointerdown preventDefault 同款模式，blur 根本不发生），
 // 收起由上方 click-outside 处理器在条目处理器之后执行（冒泡时序天然正确）。
 listEl.addEventListener('mousedown', (e) => {
+  // 行内编辑表单放行（2026-12-02 待办支持编辑）：输入框需要原生光标/文本选择，
+  // 不能被夺焦遮蔽 preventDefault 拦截；其余区域维持防 blur 原行为
+  const mdTarget = e.target as HTMLElement | null;
+  if (mdTarget && mdTarget.closest && mdTarget.closest('.todo-edit-form')) return;
   e.preventDefault();
 });
 
 // ========== 标签筛选条：容器委托点击（全量重建不丢监听） ==========
 // 同 chip 再点取消回全部；条目上的 tag-chip 是纯展示 span，不参与点击。
+// 类型分区：容器委托点击（2026-12-07 spec R2）。与标签分区同一套 chip 视觉，
+// 以 data-type 区分；再点同一 chip 取消回「全部」。
+if (typeFilterEl) {
+  typeFilterEl.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null;
+    const chip = target && target.closest ? target.closest<HTMLElement>('.tag-filter-chip') : null;
+    if (!chip || !typeFilterEl.contains(chip)) return;
+    const picked = chip.dataset.type as HistoryTypeFilter | undefined;
+    if (!picked) return;
+    setTypeFilter((picked !== 'all' && activeTypeFilter === picked) ? 'all' : picked);
+  });
+}
+
+// 时间段分区：容器委托点击（2026-12-07 维度扩展）。data-range 区分；再点同 chip 取消回「全部」。
+if (timeFilterEl) {
+  timeFilterEl.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null;
+    const chip = target && target.closest ? target.closest<HTMLElement>('.tag-filter-chip') : null;
+    if (!chip || !timeFilterEl.contains(chip)) return;
+    const picked = chip.dataset.range as HistoryTimeFilter | undefined;
+    if (!picked) return;
+    setTimeFilter((picked !== 'all' && activeTimeFilter === picked) ? 'all' : picked);
+  });
+}
+
+// 置顶分区：容器委托点击（2026-12-07 维度扩展）。data-mode 区分；语义同时间段分区。
+if (pinFilterEl) {
+  pinFilterEl.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null;
+    const chip = target && target.closest ? target.closest<HTMLElement>('.tag-filter-chip') : null;
+    if (!chip || !pinFilterEl.contains(chip)) return;
+    const picked = chip.dataset.mode as HistoryPinnedFilter | undefined;
+    if (!picked) return;
+    setPinnedFilter((picked !== 'all' && activePinnedFilter === picked) ? 'all' : picked);
+  });
+}
+
 tagFilterEl!.addEventListener('click', (e) => {
   const target = e.target as HTMLElement | null;
   const chip = target && target.closest ? target.closest<HTMLElement>('.tag-filter-chip') : null;
@@ -1620,8 +2599,12 @@ document.addEventListener('visibilitychange', () => {
   if (searchQuery.trim() !== '') {
     openSearch({ focus: false });
   }
-  const had = activeTagFilter !== null;
+  const had = activeTagFilter !== null || activeTypeFilter !== 'all'
+    || activeTimeFilter !== 'all' || activePinnedFilter !== 'all';
   activeTagFilter = null;
+  activeTypeFilter = 'all'; // 类型筛选与标签同生命周期：窗口重显时重置（spec Q3 现状）
+  activeTimeFilter = 'all'; // 时间段/置顶筛选同生命周期：窗口重显时重置（2026-12-07 维度扩展）
+  activePinnedFilter = 'all';
   renderTagFilter();
   if (had) {
     renderActiveList(filterHistory(fullHistory));
@@ -1657,7 +2640,15 @@ listEl.addEventListener('scroll', () => {
   // 分页自动加载（R1）：滚到距底 120px 且存在哨兵时追加下一批（renderer.ts 导出钩子）
   const nearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120;
   const sentinel = listEl.querySelector<HTMLElement>('[data-load-more]');
-  if (nearBottom && sentinel) sentinel.click(); // 复用「加载更多」委托路径（renderer.ts 内 pageRendered 累加）
+  // （2026-12-02）首切必现修复·触发端守卫：自动加载是剪贴板视图专属行为，须同时满足
+  // ① activePanel==='clipboard'（待办等非剪贴板视图不消费剪贴板分页游标）；
+  // ② 哨兵不在转场 ghost 快照内（.view-ghost 是旧视图快照，代点=按旧剪贴板数据整页重绘）。
+  // 首切时序：剪贴板列表被下滑过（scrollTop>0）→ 切待办清空 innerHTML → scrollTop 钳制
+  // 异步派发 scroll 事件，恰落在 ghost 存活窗内且 nearBottom 恒真（待办列表矮）→ 守卫缺
+  // 任何一条都会复现「切到待办被剪贴板覆盖」。
+  if (nearBottom && sentinel && activePanel === 'clipboard' && !sentinel.closest('.view-ghost')) {
+    sentinel.click(); // 复用「加载更多」委托路径（renderer.ts 内 pageRendered 累加）
+  }
 }, { passive: true });
 
 // 列表内容重建（历史更新/搜索/标签筛选）改变 scrollHeight → 重算环进度；
@@ -1719,6 +2710,21 @@ window.clipboardAPI.onHistoryUpdated((history) => {
   renderTagFilter();
   updateStats();
 });
+
+// 提醒窗「查看」（2026-12-07 spec C6）：主进程 todo:focus → 切待办视图 + 高亮该行；
+// 顺带退出编辑/新建态（避免高亮行被表单顶替）。旧主进程无此推送时静默降级（运行时守卫兼容旧桩）。
+if (window.clipboardAPI && typeof window.clipboardAPI.onTodoFocus === 'function') {
+  window.clipboardAPI.onTodoFocus((id) => {
+    highlightTodoId = id;
+    editingTodoId = null;
+    creatingTodo = false;
+    if (activePanel !== 'todo') switchPanel('todo'); // 内部触发 renderTodoList
+    else renderTodoList();
+    // 高亮行可能不在视口（列表较长）：滚到可见，「查看」语义才完整；桩无此方法时跳过
+    const target = listEl.querySelector('.todo-row.highlight') as HTMLElement | null;
+    if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'nearest' });
+  });
+}
 
 // ========== 倒计时显示（方案 B：环形入固定按钮，2026-09-10） ==========
 // 倒计时徽标已从 header-actions 移除（空洞根治）；倒计时改由 pinBtn 三态表达：
@@ -1910,8 +2916,12 @@ if (window.clipboardAPI && typeof window.clipboardAPI.onWindowVisibility === 'fu
     if (!v) return;
     // 重显动作（原 document visibilitychange 语义迁移）：
     if (searchQuery.trim() !== '') openSearch({ focus: false }); // 搜索态重显自洽
-    const had = activeTagFilter !== null;
+    const had = activeTagFilter !== null || activeTypeFilter !== 'all'
+      || activeTimeFilter !== 'all' || activePinnedFilter !== 'all';
     activeTagFilter = null;
+    activeTypeFilter = 'all'; // 类型筛选与标签同生命周期：窗口重显时重置
+    activeTimeFilter = 'all'; // 时间段/置顶筛选同生命周期：窗口重显时重置（2026-12-07）
+    activePinnedFilter = 'all';
     renderTagFilter();
     if (had) {
       renderActiveList(filterHistory(fullHistory));
@@ -1932,6 +2942,71 @@ window.__clipSenseHeaderSnap = function () {
 initTagSettings();
 if (window.clipboardAPI && window.clipboardAPI.onTagSettingsUpdated) {
   window.clipboardAPI.onTagSettingsUpdated((s) => applyTagSettings(s));
+}
+
+// 筛选直达项：启动拉取配置 + 订阅托盘变更广播（2026-12-07 调研落地，对齐 tag-settings 模式）
+async function initQuickAccessConfig(): Promise<void> {
+  try {
+    if (!window.clipboardAPI || typeof window.clipboardAPI.getQuickAccessConfig !== 'function') return;
+    const cfg = await window.clipboardAPI.getQuickAccessConfig();
+    applyQuickAccessConfig(cfg);
+  } catch (err) {
+    console.warn('[QuickAccess] 读取直达项配置失败（按默认降级）:', err && (err as Error).message);
+  }
+}
+initQuickAccessConfig();
+if (window.clipboardAPI && window.clipboardAPI.onQuickAccessChanged) {
+  window.clipboardAPI.onQuickAccessChanged((cfg) => applyQuickAccessConfig(cfg));
+}
+
+// ========== 面板元素显隐（2026-12-07 小M 拍板：主面板 UI 元素托盘可配） ==========
+// 三个配置项：showStatsBadge（统计徽章）/ showDateGroups（日期分组头）/ showTagChips（条目标签片）。
+// 托盘「界面·面板元素」勾选即写盘并广播 panel-ui-changed（同「筛选直达项」模式）；
+// 默认全 true（归一回落，老用户无感）。日期分组/标签片经 renderCtx getter（上方）注入
+// renderer.ts 对应渲染分支生效（分组头不插入、chips 不构建——非 CSS 硬藏，无布局残影）。
+type PanelUiConfig = { showStatsBadge: boolean; showDateGroups: boolean; showTagChips: boolean };
+const PANEL_UI_DEFAULT: PanelUiConfig = { showStatsBadge: true, showDateGroups: true, showTagChips: true };
+let panelUiCfg: PanelUiConfig = { ...PANEL_UI_DEFAULT };
+
+/** 徽章显隐应用（2026-12-07）：stats-show 类即徽章自身显隐状态机（CSS「由 JS 切显示」），
+ *  配置关闭移除该类回 display:none 基态——非对已渲染结构的 CSS 硬藏。 */
+function applyStatsBadgeVisibility(): void {
+  const badge = document.getElementById('statsBadge');
+  if (!badge) return;
+  badge.classList.toggle('stats-show', panelUiCfg.showStatsBadge !== false);
+}
+
+/**
+ * 应用面板元素配置（2026-12-07）：启动拉取 / 托盘广播共用入口；防御性归一
+ *（缺省/非法回落默认 true）→ 徽章显隐 + 列表重渲染即时生效。
+ */
+function applyPanelUiConfig(cfg: Partial<PanelUiConfig> | null): void {
+  const src = (cfg && typeof cfg === 'object') ? cfg : null;
+  panelUiCfg = {
+    showStatsBadge: (src ? src.showStatsBadge : undefined) !== false,
+    showDateGroups: (src ? src.showDateGroups : undefined) !== false,
+    showTagChips: (src ? src.showTagChips : undefined) !== false,
+  };
+  applyStatsBadgeVisibility();
+  // 列表内容随配置重渲染（分组头/标签片即时增删；对齐 quick-access 广播重建模式）
+  renderActiveList(filterHistory(fullHistory));
+  if (headerHoverUi) headerHoverUi.markListRebuilt();
+  dockEffect.handleRendered();
+}
+
+// 面板元素显隐：启动拉取配置 + 订阅托盘变更广播（2026-12-07，对齐 quick-access 模式）
+async function initPanelUiConfig(): Promise<void> {
+  try {
+    if (!window.clipboardAPI || typeof window.clipboardAPI.getPanelUiConfig !== 'function') return;
+    const cfg = await window.clipboardAPI.getPanelUiConfig();
+    applyPanelUiConfig(cfg);
+  } catch (err) {
+    console.warn('[PanelUi] 读取面板元素配置失败（按默认降级）:', err && (err as Error).message);
+  }
+}
+initPanelUiConfig();
+if (window.clipboardAPI && window.clipboardAPI.onPanelUiChanged) {
+  window.clipboardAPI.onPanelUiChanged((cfg) => applyPanelUiConfig(cfg));
 }
 
 // 自定义标签规则（二期 P2，2026-10-11）：启动拉取 + 变更订阅（托盘开关/管理面板共用）

@@ -71,11 +71,26 @@ class FocusTracker {
     return false;
   }
 
-  /** 取当前记录的目标窗口句柄（未记录/过期返回 0）；不清除记录 */
+  /**
+   * 取当前记录的目标窗口句柄（未记录返回 0）；不清除记录。
+   *
+   * 2026-12-01 修复：移除 5 分钟时间过期。原逻辑在本轮「点击不夺焦」改造后
+   * 变成定时炸弹——续期只有两条路径：setOnShown（面板 hide→show）与
+   * focus-search 的 refresh()；前者在面板长时间可见时不触发，后者因列表
+   * pointerdown 不再调 focusSearch（避免抢走 WorkBuddy 输入框焦点）而失效。
+   * 结果：面板开着超过 5 分钟，tracked 被判过期 → 双击 no-target 全失效
+   *（实机日志 10:02:14 抓捕成功 / 10:15:56 起 fail 相隔 13 分钟，铁证）。
+   *
+   * 时间过期本就是冗余防御：`simulate-input` 在调用 pasteTo 前已用
+   * pasteBridge.isAlive(hwnd) 校验句柄，窗口关闭/失效会清 tracked 并走
+   * Z 序下探兜底；fgNow 也优先于 tracked。这里只保留「句柄存在即返回」，
+   * 避免把仍然有效的目标（用户正在 WorkBuddy 里持续输入）错误判死。
+   */
   getHwnd(): number {
     if (!this._targetHwnd) return 0;
-    // 过期句柄不再返回（与 restore 的过期策略一致）
-    if (Date.now() - this._trackedAt > 5 * 60 * 1000) return 0;
+    // _trackedAt 仍由外部诊断链路写入（index.ts 的 _diagCapture / z-fallback），
+    // 保留一次读取以维持字段契约；不参与目标有效性判断（有效性交给 isAlive）。
+    void this._trackedAt;
     return this._targetHwnd;
   }
 

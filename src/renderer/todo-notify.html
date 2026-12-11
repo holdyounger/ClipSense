@@ -1,0 +1,699 @@
+<!doctype html>
+<!-- todo-notify.html — 待办到期提醒窗（2026-12-07 小M）
+     REQ-20261207-待办手动添加与到期提醒 · D1。ClipSense 风格自绘提醒：独立无边框透明小窗
+     （352×150，主进程创建/定位/排队）的内容页，可见卡片 320×118（四边留 16px 供阴影）。
+     契约唯一事实源：archive/待办手动添加与到期提醒-2026-12-07/需求文档/
+     spec-待办手动添加与到期提醒-2026-12-07.md §5.2–§5.4。
+       主进程 → 本页  todo-notify:show { id,title,dueAt,snoozeUntil,sensitive,overdueMs }
+                     todo-notify:hide（无载荷，立即退场）
+       本页 → 主进程  todo-notify:ready（加载完成握手，无载荷）
+                     todo-notify:action { action: 'open'|'done'|'snooze'|'dismiss', id }
+     运行环境：nodeIntegration:true / contextIsolation:false（无 preload），沿 update-window /
+     skills-window 独立窗口范式；require 不可用（普通浏览器预览、契约测试）时降级到
+     window.__todoNotifyTest { show, hide } / window.__todoNotifyLastAction，不报错。
+     动效：入场 260ms 弹性（.in），退场 180ms 下滑淡出（.out，JS 同步等 180ms 再回传 action）；
+     prefers-reduced-motion 下全部关闭并 0ms 回传。
+     主题：主进程 _hookThemeInjection() 经 executeJavaScript 注入 :root 变量，覆盖下方暗色兜底。
+     预览：file:// 打开本页并加 #demo（如 todo-notify.html#demo）→ 渲染一条示例循环演示，无 Electron 不报错。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>待办提醒 · ClipSense</title>
+<style>
+  /* ========== 主题变量：暗色兜底默认值 ==========
+     --accent / --accent-hover / --accent-soft / --border / --title-start / --title-end 取
+     main.css :root 现值；--brand / --brand-soft / --hover 取 src/main/theme.ts deriveTheme()
+     默认紫的派生值（注入前后观感一致）。主进程注入写在 documentElement 内联 style，优先级更高。 */
+  :root {
+    --accent: #6c5ce7;
+    --accent-hover: #a29bfe;
+    --accent-soft: rgba(108, 92, 231, 0.2);
+    --border: #3d3d48;
+    --brand: #6c5ce7;
+    --brand-soft: #a29bfe;
+    --hover: rgba(108, 92, 231, 0.09);
+    --title-start: #6c5ce7;
+    --title-end: #4834d4;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent; /* 透明窗口：页面底色必须全透明，只有卡片可见 */
+  }
+
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 12.5px;
+    color: #e8e8f0;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: default;
+  }
+
+  /* ========== 卡片：352×150 窗口内四边留 16px（阴影区），实占 320×118（spec §5.4） ========== */
+  #notifyCard {
+    position: absolute;
+    inset: 16px;
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr) 22px;
+    grid-template-rows: auto auto;
+    align-content: center; /* 文本块+按钮整体垂直居中：1 行/2 行标题都在 118px 内呼吸均匀 */
+    align-items: start;
+    column-gap: 10px;
+    row-gap: 10px;
+    padding: 12px 12px 10px 14px;
+    background: rgba(30, 26, 48, 0.98); /* 与 .app-toast--action 同族 */
+    border: 1px solid color-mix(in srgb, var(--accent-hover) 40%, transparent);
+    border-radius: 12px;
+    /* 投影说明（2026-12-07 偏离记录）：任务书原值 0 12px 28px rgba(0,0,0,.42) 的下缘超出 16px
+       留白，在窗口边界被硬切（白底实测：下缘残留 16.9% 压暗台阶、侧缘 5.1%），浅色桌面会出现
+       一条黑边。改用贴合 16px 留白的 Fluent 风双层投影：下缘台阶 <0.5%、侧缘 <3%，观感为
+       「贴地浮起」；如需还原原值，仅改本行。 */
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.34), 0 4px 12px rgba(0, 0, 0, 0.3);
+    -webkit-backdrop-filter: blur(14px) saturate(1.15); /* 增强；不支持/透明窗口下靠 98% 底色兜底 */
+    backdrop-filter: blur(14px) saturate(1.15);
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+
+  #notifyCard:hover {
+    border-color: color-mix(in srgb, var(--accent-hover) 60%, transparent);
+  }
+
+  /* 入场：260ms 弹性曲线（同 main.css --scs-tile-pop）弹到原位 */
+  #notifyCard.in {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transition: opacity 260ms cubic-bezier(0.34, 1.56, 0.64, 1),
+      transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1),
+      border-color 160ms ease;
+  }
+
+  /* 退场：180ms ease-in 下滑 10px 淡出（JS 等满 180ms 才回传 action，主进程随即 hide） */
+  #notifyCard.out {
+    opacity: 0;
+    transform: translateY(10px) scale(1);
+    transition: opacity 180ms ease-in, transform 180ms ease-in, border-color 160ms ease;
+  }
+
+  /* 左上角：28×28 圆角小方块，accent-soft 底 + 🔔 */
+  #notifyIcon {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+    line-height: 1;
+  }
+
+  .notify-main {
+    grid-column: 2;
+    min-width: 0;
+  }
+
+  /* 标题：最多两行（截断由主进程负责，页面不做二次截断，超长由 line-clamp 兜底） */
+  #notifyTitle {
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.45;
+    color: #e8e8f0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  /* 到期行：待办 meta 琥珀色；无到期时间时 JS 置 hidden */
+  #notifyDue {
+    margin-top: 3px;
+    font-size: 11px;
+    line-height: 16px;
+    color: #f0b429;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #notifyDue[hidden] { display: none; }
+
+  /* 右上角 ✕ */
+  #notifyClose {
+    grid-column: 3;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #8a8a96;
+    font: inherit;
+    font-size: 13px;
+    line-height: 22px;
+    cursor: pointer;
+    transition: background-color 150ms ease, color 150ms ease, filter 150ms ease;
+  }
+  #notifyClose:hover {
+    color: #e8e8f0;
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  /* 底部按钮行：右对齐 */
+  .notify-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .notify-btn {
+    font: inherit;
+    font-size: 11.5px;
+    line-height: 16px;
+    padding: 4px 11px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, filter 150ms ease;
+  }
+  .notify-btn:active { filter: brightness(0.92); } /* 按压反馈（沿 .view-switch:active 惯例） */
+
+  .notify-btn:focus-visible,
+  #notifyClose:focus-visible {
+    outline: 2px solid var(--accent-hover);
+    outline-offset: 1px;
+  }
+
+  #notifyOpen {
+    background: var(--accent);
+    color: #fff;
+  }
+  #notifyOpen:hover { background: var(--accent-hover); }
+
+  #notifyDone,
+  #notifySnooze {
+    background: transparent;
+    color: #cfc7ff;
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+  #notifyDone:hover,
+  #notifySnooze:hover { background: rgba(255, 255, 255, 0.06); }
+
+  /* 与真实面板一致的可访问性降级 */
+  @media (prefers-reduced-motion: reduce) {
+    #notifyCard,
+    #notifyCard.in,
+    #notifyCard.out,
+    .notify-btn,
+    #notifyClose {
+      transition: none !important;
+      animation: none !important;
+    }
+  }
+
+  /* ========== 预览模式（URL 带 #demo，仅普通浏览器观感用；真实窗口不走此分支） ========== */
+  body.demo .demo-backdrop {
+    position: fixed;
+    inset: 0;
+    background:
+      radial-gradient(900px 520px at 18% 12%, #342b5c 0%, rgba(52, 43, 92, 0) 62%),
+      linear-gradient(160deg, #1a1727 0%, #0e0d16 100%);
+  }
+  /* 虚线框 = 真实窗口边界 352×150；overflow:hidden 还原窗口对阴影的裁切 */
+  body.demo .demo-stage {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    width: 352px;
+    height: 150px;
+    overflow: hidden;
+    outline: 1px dashed rgba(255, 255, 255, 0.3);
+  }
+  body.demo .demo-note {
+    position: fixed;
+    right: 16px;
+    bottom: 182px;
+    font-size: 11.5px;
+    line-height: 1.6;
+    color: rgba(232, 232, 240, 0.62);
+    text-align: right;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+  <div id="notifyCard" role="status" aria-live="polite" aria-atomic="true">
+    <div id="notifyIcon" aria-hidden="true">🔔</div>
+    <div class="notify-main">
+      <div id="notifyTitle"></div>
+      <div id="notifyDue"></div>
+    </div>
+    <button type="button" id="notifyClose" aria-label="关闭提醒">✕</button>
+    <div class="notify-actions">
+      <button type="button" id="notifyDone" class="notify-btn">完成</button>
+      <button type="button" id="notifySnooze" class="notify-btn">稍后 10 分钟</button>
+      <button type="button" id="notifyOpen" class="notify-btn">查看</button>
+    </div>
+  </div>
+
+  <!-- 到期行日期词与主面板同源：todo-utils.js 由 tsc 产出（dist/renderer/），缺环境时页面走兜底格式化 -->
+  <script src="todo-utils.js"></script>
+  <script>
+  (function () {
+    'use strict';
+
+    // ==================== 常量 ====================
+
+    /** 自动收起倒计时（ms） */
+    var AUTO_DISMISS_MS = 8000;
+    /** 退场动画时长（ms）：与 CSS #notifyCard.out 的 180ms 对齐，之后才回传 action */
+    var EXIT_MS = 180;
+    /** 「已到期」后缀阈值（ms）：超过 60 秒才提示 */
+    var OVERDUE_HINT_MS = 60000;
+    var SENSITIVE_TEXT = '来自剪贴板的待办，点击查看';
+    var EMPTY_TITLE_TEXT = '待办到期';
+    var SNOOZE_PREFIX = '稍后提醒 · ';
+    var OVERDUE_PREFIX = ' · 已到期 ';
+
+    var CH_SHOW = 'todo-notify:show';
+    var CH_HIDE = 'todo-notify:hide';
+    var CH_ACTION = 'todo-notify:action';
+    var CH_READY = 'todo-notify:ready';
+
+    // ==================== 环境探测 ====================
+
+    /**
+     * 取 ipcRenderer；非 Electron 环境（普通浏览器预览 / 契约测试）返回 null，页面降级不报错。
+     * @returns {object|null} ipcRenderer 或 null
+     */
+    function getIpc() {
+      try {
+        if (typeof require === 'function') {
+          var electron = require('electron');
+          var ipc = electron && electron.ipcRenderer;
+          if (ipc && typeof ipc.send === 'function' && typeof ipc.on === 'function') return ipc;
+        }
+      } catch (_err) { /* require 不可用或 electron 未注入：走降级路径 */ }
+      return null;
+    }
+
+    var ipc = getIpc();
+
+    /** prefers-reduced-motion（取不到 matchMedia 视为未开启） */
+    function prefersReducedMotion() {
+      try {
+        return !!(typeof window.matchMedia === 'function'
+          && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      } catch (_err) { return false; }
+    }
+
+    // ==================== DOM 引用 ====================
+
+    var el = {
+      card: document.getElementById('notifyCard'),
+      title: document.getElementById('notifyTitle'),
+      due: document.getElementById('notifyDue'),
+      open: document.getElementById('notifyOpen'),
+      done: document.getElementById('notifyDone'),
+      snooze: document.getElementById('notifySnooze'),
+      close: document.getElementById('notifyClose'),
+    };
+
+    // ==================== 展示状态 ====================
+
+    var current = null;      // 当前展示载荷（敏感时不保留原文标题）
+    var showing = false;     // 是否处于展示态（show 后、退场回传前）
+    var sent = false;        // 「已回传」防重入标记（退场一开始即置位）
+    var pendingAction = null; // 退场动画期间待回传的 action
+    var exitTimer = null;    // 180ms 退场回传定时器
+    var countTimer = null;   // 8s 自动收起定时器
+    var remainMs = 0;        // 悬停暂停时记录的剩余时间
+    var deadline = 0;        // 当前倒计时到期时刻
+    var paused = false;      // 倒计时是否被悬停暂停
+    var demoLoopTimer = null; // #demo 循环演示定时器
+
+    // ==================== 回传 ====================
+
+    /**
+     * 回传动作：有 ipcRenderer 走 IPC；否则写入 window.__todoNotifyLastAction（测试/预览观测）。
+     * @param {string} action - 'open' | 'done' | 'snooze' | 'dismiss'
+     * @param {*} id - 当前展示条目 id（原样回传，不改写类型）
+     */
+    function emit(action, id) {
+      if (ipc) {
+        ipc.send(CH_ACTION, { action: action, id: id });
+        return;
+      }
+      if (!Array.isArray(window.__todoNotifyLastAction)) window.__todoNotifyLastAction = [];
+      window.__todoNotifyLastAction.push({ action: action, id: id });
+    }
+
+    // ==================== 到期行文案 ====================
+
+    /** 两位补零 */
+    function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+    /** 本地时区当天零点 */
+    function startOfDay(ts) {
+      var d = new Date(ts);
+      d.setHours(0, 0, 0, 0);
+      return d.getTime();
+    }
+
+    /**
+     * 兜底日期词（todo-utils 不可用时）：与 formatTodoDueLabel 的日期词口径一致——
+     * 今天/明天/后天 → M月D日（跨年补 YYYY年）。
+     * @param {number} atTime - 到期时刻（epoch ms）
+     * @param {number} now - 当前时刻（epoch ms）
+     * @returns {string} 日期词
+     */
+    function fallbackDayWord(atTime, now) {
+      var diff = Math.round((startOfDay(atTime) - startOfDay(now)) / 86400000);
+      if (diff === 0) return '今天';
+      if (diff === 1) return '明天';
+      if (diff === 2) return '后天';
+      var d = new Date(atTime);
+      var y = d.getFullYear();
+      return (y !== new Date(now).getFullYear() ? y + '年' : '')
+        + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+    }
+
+    /**
+     * 基础到期文案「日期词 HH:MM」：日期词优先取 window.__clipSenseTodoUtils.formatTodoDueLabel
+     * （契约调用形态 { dueAt, dueText:'', dueLabel:'' }，与主面板同源防漂移），取不到时走兜底。
+     * 说明：该调用在 dueText 为空时只返回日期词（无钟点），且到期日早于今日零点会追加
+     * 「· 已过期」——本页有独立的「· 已到期 X」口径（按 overdueMs），故剥掉后缀、自行补 HH:MM。
+     * @param {number} atTime - 到期时刻（epoch ms）
+     * @param {number} now - 当前时刻（epoch ms）
+     * @returns {string} 「今天 15:00」形态文案
+     */
+    function formatDueBase(atTime, now) {
+      var dayWord = '';
+      var utils = window.__clipSenseTodoUtils;
+      if (utils && typeof utils.formatTodoDueLabel === 'function') {
+        try {
+          dayWord = String(utils.formatTodoDueLabel({ dueAt: atTime, dueText: '', dueLabel: '' }, now) || '');
+          dayWord = dayWord.replace(/\s*·\s*已过期$/, '').trim();
+        } catch (_err) { dayWord = ''; }
+      }
+      if (!dayWord) dayWord = fallbackDayWord(atTime, now);
+      var d = new Date(atTime);
+      var clock = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+      return /\d{1,2}:\d{2}$/.test(dayWord) ? dayWord : dayWord + ' ' + clock;
+    }
+
+    /**
+     * 「已到期」后缀：>60s 才提示；<60 分→N 分钟，否则 N 小时，≥48h→N 天（向下取整，单调不减）。
+     * @param {number} overdueMs - 主进程给的已超时毫秒数
+     * @returns {string} 后缀（无则空串）
+     */
+    function overdueSuffix(overdueMs) {
+      if (!(overdueMs > OVERDUE_HINT_MS)) return '';
+      var minutes = Math.floor(overdueMs / 60000);
+      if (minutes < 60) return OVERDUE_PREFIX + minutes + ' 分钟';
+      var hours = Math.floor(minutes / 60);
+      if (hours < 48) return OVERDUE_PREFIX + hours + ' 小时';
+      return OVERDUE_PREFIX + Math.floor(hours / 24) + ' 天';
+    }
+
+    /**
+     * 组到期行文案：[稍后提醒 · ]日期词 HH:MM[ · 已到期 X]。
+     * @param {object} p - show 载荷
+     * @param {number} now - 当前时刻（epoch ms）
+     * @returns {string} 文案（无法得出任何时间则为空串）
+     */
+    function buildDueText(p, now) {
+      var dueAt = typeof p.dueAt === 'number' && isFinite(p.dueAt) ? p.dueAt : null;
+      var snoozeUntil = typeof p.snoozeUntil === 'number' && isFinite(p.snoozeUntil) ? p.snoozeUntil : null;
+      var overdueMs = typeof p.overdueMs === 'number' && isFinite(p.overdueMs) ? Math.max(0, p.overdueMs) : 0;
+      var atTime = dueAt !== null ? dueAt : snoozeUntil; // dueAt 缺失的防御：退而展示稍后时间
+      if (atTime === null) return '';
+      var text = formatDueBase(atTime, now);
+      if (snoozeUntil !== null && dueAt !== null && snoozeUntil >= dueAt && overdueMs <= OVERDUE_HINT_MS) {
+        text = SNOOZE_PREFIX + text;
+      }
+      return text + overdueSuffix(overdueMs);
+    }
+
+    // ==================== 倒计时（悬停暂停 / 离开续跑） ====================
+
+    /** 卡片当前是否处于 :hover（取不到 matches 视为未悬停） */
+    function isHovered() {
+      try {
+        return !!(typeof el.card.matches === 'function' && el.card.matches(':hover'));
+      } catch (_err) { return false; }
+    }
+
+    /** 清掉自动收起定时器并复位暂停态 */
+    function clearCountdown() {
+      if (countTimer !== null) { clearTimeout(countTimer); countTimer = null; }
+      paused = false;
+    }
+
+    /** 以 remainMs 起定时器 */
+    function armCountdown() {
+      deadline = Date.now() + remainMs;
+      countTimer = setTimeout(onCountdownFire, remainMs);
+    }
+
+    /** 到点：退场并回传 dismiss */
+    function onCountdownFire() {
+      countTimer = null;
+      if (!showing || sent) return;
+      exit('dismiss');
+    }
+
+    /** 卡片 mouseenter：记剩余时间并暂停 */
+    function pauseCountdown() {
+      if (countTimer === null || sent) return;
+      remainMs = Math.max(0, deadline - Date.now());
+      clearTimeout(countTimer);
+      countTimer = null;
+      paused = true;
+    }
+
+    /** 卡片 mouseleave：从剩余时间续跑 */
+    function resumeCountdown() {
+      if (!paused || sent || !showing) return;
+      paused = false;
+      armCountdown();
+    }
+
+    // ==================== 退场（统一出口） ====================
+
+    /** 退场收尾：回传 action；#demo 模式借 onExited 重排下一次演示 */
+    function finishExit() {
+      if (exitTimer !== null) { clearTimeout(exitTimer); exitTimer = null; }
+      if (pendingAction === null) return;
+      var action = pendingAction;
+      pendingAction = null;
+      var item = current;
+      showing = false;
+      emit(action, item ? item.id : undefined);
+      if (typeof onExited === 'function') onExited(action);
+    }
+
+    /**
+     * 统一退场：置防重入标记 → 移除 .in / 加 .out → 清倒计时 → 180ms 后回传
+     * （reduced-motion 时 0ms 立即回传）。同一帧内重复触发只回传一次。
+     * @param {string} action - 本次退场对应的动作
+     */
+    function exit(action) {
+      if (!showing || sent || !current) return;
+      sent = true;
+      pendingAction = action;
+      clearCountdown();
+      el.card.classList.remove('in');
+      el.card.classList.add('out');
+      if (prefersReducedMotion()) { finishExit(); return; }
+      exitTimer = setTimeout(finishExit, EXIT_MS);
+    }
+
+    /** 退场动画还没走完就要展示下一条 / 收到 hide：立即补发待回传 action，不丢不重 */
+    function flushPendingExit() {
+      if (pendingAction !== null) finishExit();
+    }
+
+    // ==================== 展示 ====================
+
+    /**
+     * 规整 show 载荷；非法返回 null。敏感条目不保留原文标题（不进 DOM、不进页面状态）。
+     * @param {*} payload - 主进程载荷
+     * @returns {object|null} 规整后的展示数据
+     */
+    function normalize(payload) {
+      if (!payload || typeof payload !== 'object') return null;
+      var sensitive = payload.sensitive === true;
+      var rawTitle = typeof payload.title === 'string' ? payload.title : (payload.title == null ? '' : String(payload.title));
+      return {
+        id: payload.id,
+        // 敏感条目正文固定文案，原文标题不落 DOM；空标题显示「待办到期」；标题截断由主进程负责
+        title: sensitive ? SENSITIVE_TEXT : (rawTitle.trim() ? rawTitle : EMPTY_TITLE_TEXT),
+        dueAt: typeof payload.dueAt === 'number' && isFinite(payload.dueAt) ? payload.dueAt : null,
+        snoozeUntil: typeof payload.snoozeUntil === 'number' && isFinite(payload.snoozeUntil) ? payload.snoozeUntil : null,
+        sensitive: sensitive,
+        overdueMs: typeof payload.overdueMs === 'number' && isFinite(payload.overdueMs) ? Math.max(0, payload.overdueMs) : 0,
+      };
+    }
+
+    /**
+     * 展示一条：记 id → 填充标题/到期行 → 移除 .out、强制重排后加 .in → 启动 8s 倒计时。
+     * @param {*} payload - 主进程 show 载荷
+     */
+    function show(payload) {
+      flushPendingExit(); // 上一条退场动画未发完的 action 立即补发，保证不丢
+      var p = normalize(payload);
+      if (!p) return;
+      current = p;
+      sent = false;
+      showing = true;
+      el.title.textContent = p.title;
+      var dueText = buildDueText(p, Date.now());
+      el.due.textContent = dueText;
+      el.due.hidden = !dueText;
+      el.card.classList.remove('out');
+      void el.card.offsetWidth; // 强制重排：让重新加 .in 的过渡从初始态起播
+      el.card.classList.add('in');
+      clearCountdown(); // 未经退场直接再 show：旧倒计时必须清掉，否则会在旧截止时刻误收起新条目
+      remainMs = AUTO_DISMISS_MS;
+      // 卡片常驻、仅透明度变化：鼠标若本就停在卡片上不会再触发 mouseenter，直接以暂停态开始
+      if (isHovered()) {
+        paused = true;
+        return;
+      }
+      armCountdown();
+    }
+
+    /**
+     * 主进程要求立即退场：优先补发退场中的已选动作；展示中且尚未回传 → 立即按 dismiss 退场
+     * （不等动画直接发，reduced 与否一致）。
+     */
+    function hide() {
+      flushPendingExit();
+      if (!showing || !current || sent) return;
+      sent = true;
+      clearCountdown();
+      el.card.classList.remove('in');
+      el.card.classList.add('out');
+      pendingAction = 'dismiss';
+      finishExit();
+    }
+
+    // ==================== 事件绑定 ====================
+
+    /** 点击目标是否落在按钮内（卡片主体点击只对非按钮区域生效） */
+    function isInsideButton(node) {
+      for (var n = node; n && n !== el.card; n = n.parentNode) {
+        if (n && String(n.tagName).toLowerCase() === 'button') return true;
+      }
+      return false;
+    }
+
+    function bind() {
+      el.open.addEventListener('click', function () { exit('open'); });
+      el.done.addEventListener('click', function () { exit('done'); });
+      el.snooze.addEventListener('click', function () { exit('snooze'); });
+      el.close.addEventListener('click', function () { exit('dismiss'); });
+      el.card.addEventListener('click', function (evt) {
+        if (isInsideButton(evt.target)) return;
+        exit('open'); // 点卡片主体 = 查看
+      });
+      el.card.addEventListener('mouseenter', pauseCountdown);
+      el.card.addEventListener('mouseleave', resumeCountdown);
+      // 窗口 focusable:false 键盘到不了这里；浏览器预览时 Esc 可退场（与 update-window 一致）
+      document.addEventListener('keydown', function (e) {
+        if (e && e.key === 'Escape') exit('dismiss');
+      });
+    }
+
+    // ==================== #demo 预览（普通浏览器观感用） ====================
+
+    var onExited = null; // 退场回传后的钩子（demo 循环演示用）
+    var demoStarted = false; // 预览 DOM 只搭一次（hashchange 重复触发不重建）
+
+    function isDemo() {
+      try { return String((window.location && window.location.hash) || '') === '#demo'; }
+      catch (_err) { return false; }
+    }
+
+    /** 停掉 demo 循环（真实 show 到来时让位） */
+    function stopDemoLoop() {
+      if (demoLoopTimer !== null) { clearTimeout(demoLoopTimer); demoLoopTimer = null; }
+      onExited = null;
+    }
+
+    /** 渲染一条示例（提交周报，2 分钟后到期） */
+    function runDemo() {
+      show({ id: 'demo', title: '提交周报', dueAt: Date.now() + 2 * 60000, snoozeUntil: null, sensitive: false, overdueMs: 0 });
+    }
+
+    /**
+     * 进入预览：加暗色桌面底、352×150 虚线窗口框（overflow:hidden 还原窗口裁切）、
+     * 一行预览注释；示例自动收起后 1s 重新入场，便于反复确认入场/退场动效。
+     */
+    function startDemo() {
+      if (demoStarted) return;
+      demoStarted = true;
+      document.body.classList.add('demo');
+      var backdrop = document.createElement('div');
+      backdrop.className = 'demo-backdrop';
+      var stage = document.createElement('div');
+      stage.className = 'demo-stage';
+      stage.appendChild(el.card); // 卡片挪进窗口框（仍保持 inset:16px 的绝对定位语义）
+      var note = document.createElement('p');
+      note.className = 'demo-note';
+      note.id = 'demoNote';
+      note.textContent = '预览模式（#demo）· 示例数据：真实提醒窗为 352×150 透明无边框窗口（虚线框即窗口边界，'
+        + '四边留白 16px 供阴影），出现于屏幕右下角；8 秒自动收起后重新演示，鼠标悬停可暂停，点按钮可试退场动效';
+      document.body.appendChild(backdrop);
+      document.body.appendChild(stage);
+      document.body.appendChild(note);
+      onExited = function () { demoLoopTimer = setTimeout(runDemo, 1000); };
+      runDemo();
+    }
+
+    // ==================== 启动 ====================
+
+    function boot() {
+      bind();
+      if (ipc) {
+        ipc.on(CH_SHOW, function (_evt, payload) {
+          stopDemoLoop(); // 真实条目到来，demo 循环让位
+          show(payload);
+        });
+        ipc.on(CH_HIDE, function () { hide(); });
+      } else {
+        // 降级（普通浏览器预览 / 契约测试）：监听改为暴露测试入口，动作写 __todoNotifyLastAction
+        window.__todoNotifyLastAction = [];
+        window.__todoNotifyTest = { show: show, hide: hide };
+      }
+      if (isDemo()) startDemo();
+      // 页面已打开后地址栏补 #demo 回车（仅 hash 变化、不重载）也要能进预览
+      window.addEventListener('hashchange', function () {
+        if (isDemo()) startDemo();
+      });
+      // 页面加载完成握手（脚本位于 body 末尾：文档通常已就绪，否则等 DOMContentLoaded）
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function () { if (ipc) ipc.send(CH_READY); });
+      } else if (ipc) {
+        ipc.send(CH_READY);
+      }
+    }
+
+    boot();
+  })();
+  </script>
+</body>
+</html>

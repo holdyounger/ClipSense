@@ -5,6 +5,77 @@
 > [GitHub Releases](https://github.com/holdyounger/ClipSense/releases)。
 
 ---
+## v1.0.28（2026-12-10）—— 待办提醒、类型筛选与交互修复批次
+
+本期汇总 12-01 以来全部未发布改动：待办手动添加与到期提醒、类型快捷筛选、
+更新安装交互化、检查更新独立窗口，以及双击粘贴链路与今日两项交互冲突修复。
+
+- **【真根因】双击粘贴三轮失效 = koffi 原生绑定缺失**：`userData/modifier-passthrough-diag.log` 铁证——恢复绑定前每次 capture 都是 `error:Cannot find module './win32_x64/koffi.node'`，随后 `[Paste] no-target fgNow=0 tracked=0 zBelow=0`。`@koromix/koffi-win32-x64` 是可选依赖，其 `win32_x64/koffi.node` 被误删/未安装后，NOACTIVATE 切换、前台目标捕获、Ctrl+V 注入（pasteTo=not-bound）全部静默失败，而告警只在不可见的 console.warn——前三轮全在"焦点切换"上打补丁，方向错误。
+  - 已恢复 dev 环境缺失的 `koffi.node`（从打包产物 app.asar.unpacked 复制，同为 3.3.8）。
+  - 新增启动自检 `_diagnoseFfiBinding()`（`init()` 首步）：把绑定结论写入 `_modDiag` 的 `[FFI]` 行。
+  - 新增 `scripts/check-koffi.cjs`，`prestart` / `prestart:dev` 启动前验证绑定，缺失即中止并给出 `npm rebuild koffi` 修复命令。
+  - 新增 `tests/koffi-binding.contract.test.js` 守护契约 3 条。
+- 保留前两轮点击不夺焦改动（NOACTIVATE 常态 + 列表点击跳过 focusSearch + Alt+V 统一 showInactive）：绑定恢复后这些是有效加固，非错误方向。
+- 全量自动化测试：`npx tsc --noEmit` / `npm run build:ts` 通过；契约测试 10/10、相关文件 277/277 通过。
+
+### 检查更新独立窗口（2026-12-01）
+
+- **检查更新改为独立窗口**：托盘「检查更新」从气泡通知改为打开真正的独立窗口（`update-window.html`），视觉对齐「关于」卡片（🐾 logo / 标题 / 版本 / 主按钮），开窗即自动检查。懒创建单例、无边框居中、Esc / ✕ 关闭；失焦不隐藏（下载中切走仍能看到进度）。
+- **下载进度实时展示**：进度条 + 百分比 + 已下载/总大小（MB），经 `event.sender` 精确推到更新窗口；状态机覆盖 检查中 → 已是最新/发现新版 → 下载中 → 已下载 → 安装，失败可重试。
+- **保留不静默安装**：下载完成后点「安装并重启」并二次确认；撤销窗口内的历史显示永久删除警告；`update:init` 下发版本与告警。
+- 新增 `tests/update-window.contract.test.js`（8 条）；全量 **1127/1127** 通过。
+- **清除旧气泡更新实现**：`_checkUpdateFromTray()` 已删除，检查更新唯一入口为独立窗口；`tests/update-confirm.test.js` 改为锁定新链路的二次确认 + 撤销告警 + 稍后再说，并新增「旧入口不得残留」守卫。相关测试 12/12 通过。
+
+### 双击粘贴「长时间后面板失效」修复（2026-12-01）
+
+- **根因**：`focus-tracker.ts` 的 `getHwnd()` 有 5 分钟时间过期，而续期只靠 `setOnShown` 重抓与 `focus-search` 的 `refresh()`。本轮「点击不夺焦」改造禁用了列表 `pointerdown → focusSearch`（避免抢走 WorkBuddy 输入框焦点），面板长时间可见时两条续期路径都不触发 → 5 分钟后 tracked 被判过期 → 双击 `no-target`。实机日志铁证：`10:02:14` 抓到 `hwnd=657804`，`10:02–10:04` 双击全部 OK；`10:15:56` 起（相隔 13 分钟）全部 `no-target fgNow=0 tracked=0 zBelow=0`。
+- **修复**：`getHwnd()` 移除时间过期，改为「句柄存在即返回」；有效性交给 `simulate-input` 已有的 `pasteBridge.isAlive()` 校验 + 失效后 Z 序下探兜底（`fgNow` 仍优先于 tracked）。`_trackedAt` 保留为诊断字段。
+- 新增 `tests/focus-tracker-expiry.contract.test.js`（3 条）；`tsc --noEmit` / `build:ts` 通过，目标相关测试 16/16 通过。
+
+### 双击「切窗后仍粘回旧窗口」修复（2026-12-01）
+
+- **现象**：用户先开 WorkBuddy，面板启动抓到 `hwnd=657804`；之后切到别的窗口，双击条目仍粘回 WorkBuddy。日志 `fgNow=0 tracked=657804`——双击瞬间前台被判为面板自身，回退到启动时旧记录。
+- **根因一（决策顺序）**：`simulate-input` 在 `fgNow=0` 时直接用 tracked，从不跑 Z 序下探（下探仅在前两个都 0 时执行）→ tracked 非 0 就永远粘旧窗口。改为优先级 `fgNow > Z 序下探 > tracked`，fgNow 失效先下探当前面板下方窗口并回写 tracked。
+- **根因二（真 bug，长期潜伏）**：`paste-bridge.ts` 的 `captureBelow()` 写 `GetWindow(cur, 4 /* GW_HWNDPREV */)`——Win32 中 `GW_HWNDNEXT=2 / GW_HWNDPREV=3 / GW_OWNER=4`，`4` 实为 `GW_OWNER`（取面板所有者，通常为 0），且方向反了（面板置顶在 Z 序最前，要找它压着的用户窗口须沿 NEXT 向后）。导致 `zBelow` 历史上恒为 0、下探从未生效，被「只查 captureBelow 存在」的静态测试掩盖。修正为 `GW_HWNDNEXT=2`。
+- 契约新增：目标优先级顺序、`captureBelow` 用 NEXT 不得回退 OWNER。目标相关测试 11/11 通过。
+
+### 双击「粘不到 WorkBuddy」回滚修复（2026-12-01 四修）
+
+- **现象**：三修上线后用户反馈「现在都不生效，双击输入 WorkBuddy 也不行」。日志铁证：启动 `capture hwnd=657804(cls=Chrome_WidgetWin_1)` 抓到 WorkBuddy，双击 `fgNow=0 tracked=657804 use=133562` + `OK restored=ok`——Ctrl+V 真发到了 `133562`（面板正下方第一个窗口，通常是 DevTools/终端宿主），而非 tracked 里正确的 WorkBuddy。
+- **根因**：三修把「Z 序下探」提到 tracked 之前（`fgNow > zBelow > tracked`）。面板置顶 + 调试态 DevTools 常驻时，面板正下方第一个可见窗口并不是用户正在输入的目标；`fgNow=0`（双击瞬间前台被判为面板自身）无条件下探，就把有效 tracked 压掉了。
+- **修复**：`simulate-input` 目标优先级回滚为 **`fgNow > tracked > Z 序下探兜底`**。tracked 是「唤出面板前抓的用户窗口」（Ditto/CopyQ 模型核心），Z 序下探降级为 tracked 也为 0/死句柄时才跑的最后兜底。三修修好的 `captureBelow` 的 `GW_HWNDNEXT=2` 常量保留（真 bug，方向正确）。
+- `tests/focus-tracker-expiry.contract.test.js` 优先级断言改为锁定回滚后顺序；测试 slice 改为动态到 `remove-item` 边界，避免注释变长截断。`tsc --noEmit` / `build:ts` 通过，目标相关测试 36/36（含契约 5/5）通过。
+- **说明**：全量测试中 `edge-bar-occlusion-size.contract.test.js` 的 3 条失败是既存问题——贴边条源码已被放大到 16px（`triggerWidth 6→10→16`），而该新增契约仍断言 10px，与双击改动无关，未改动 UI 迁就测试。
+
+### 双击「别的程序粘不到」修复（2026-12-01 四修·切窗）
+
+- **现象**：双击 WorkBuddy 可行，切到别的程序后双击粘不到目标。日志：Alt+V 唤出后 `capture hwnd=0 reason=self-process` → `z-fallback 133562`（面板下方固定窗口），错误目标被写进 tracked。
+- **根因**：tracked 只在「面板显示瞬间」抓一次前台；面板常显（双击不收面板）时用户切窗不会更新。且 `captureForegroundVerbose` 抓到面板自身（self-process）时，旧逻辑用 Z 序下探的 `133562` 覆盖掉唤出前抓对的 WorkBuddy。
+- **修复**：
+  - 新增 `_startForegroundTracking()`：每 200ms 抓一次真实前台（非自身/非瞬态，由 `captureForeground` 过滤），命中即刷新 tracked；用户切窗后自动更新。before-quit 停表。
+  - `_diagCapture()` 抓到 `self-process` 时**保留**已有 tracked，不再用 Z 序下探覆盖；Z 序兜底抽成 `_diagCaptureZFallback`，仅在 tracked 为 0 时调用。
+  - 「Z 序优先」回归保持已回滚状态：`fgNow > tracked > Z 序兜底`。
+- `tests/paste-target.test.js` 新增/改写 2 条（切窗轮询 + self-process 不覆盖）；目标相关测试 19/19 通过。`tsc --noEmit` / `build:ts` 通过。
+- 全量 1147 条中 2 条失败为机器负载抖动（edge-detector prepare 970ms、tag-utils 性能冒烟），单独复跑均全绿，与本轮无关。
+
+### 新功能
+
+- **待办手动添加与到期提醒（2026-12-07）**：待办视图顶部常驻「＋ 新建待办」，标题 / 优先级 / 截止时间 / 到时间通知一表录入；手动待办以 `origin:'manual'` 复用加密主 JSON 持久化，只在待办视图可见，不进剪贴板列表、不参与粘贴 / 语义识别 / 内容去重 / LRU 裁剪。截止时间可解析时「到时间通知」默认勾选、不可解析置灰，待办行加 🔔 标记，转待办确认卡片同口径。主进程每 5 秒扫描未完成待办：到点弹 ClipSense 自绘提醒窗（跟随主题强调色、不抢键盘焦点、8 秒自动收起、悬停暂停），支持「查看 / 完成 / 稍后 10 分钟」；同一生效时间点只提醒一次，重启不重弹，24 小时内错过补发，敏感标签标题脱敏，多条到期排队展示
+- **类型快捷筛选（2026-12-07）**：命令带新增「图片」直达按钮，筛选浮层新增「全部 / 文本 / 图片 / 文件 / 富文本」五类 chip，两处是同一状态的两个视图、任一切换另一处同步。类型 × 标签 × 搜索词取交集；置顶条目不再无条件豁免——符合筛选才显示且仍留在「📌 已置顶」分区。一并修掉同根状态反馈缺陷：筛选空态改为「没有符合筛选的条目」+ 清除筛选按钮、筛选态 header 显示 `x / N 条`、普通区空但置顶区有命中时追加提示、所有新增文案走 i18n、chip 补 `aria-pressed`
+- **更新安装改为交互向导（2026-12-02）**：`installUpdate()` 去掉 NSIS `/S` 静默参数，改显交互安装向导；`build/installer.nsh` 的 `customInstall` 不再 `Exec` 拉起新版本。是否升级、装完何时启动完全交给用户决定
+
+### 修复
+
+- **双击输入与图片预览冲突（2026-12-10）**：图片 / 文件预览用「单击延迟 250ms + dblclick 取消」模式，但第二击直接把新定时器赋给 `_lightboxTimer` / `_openFileTimer`，覆盖第一击引用却没清理，dblclick 只能清掉最后一个——孤儿定时器 250ms 后照样弹大图 / Explorer，与双击粘贴冲突。三处 click handler 统一改为：设新 timer 前先 `clearTimeout` 旧 timer、`e.detail >= 2` 直接 early return；图片额外记录 `_lightboxOpenedAt`，慢速双击（间隔 > 250ms）时第二击补调 `closeLightbox()`。单击看大图 / 定位文件的入口保留
+- **托盘退出单入口（2026-12-10）**：删除段条末端常驻退出键（`tm-exit` / `has-exit` 布局）及其 mouseenter / Esc / 就地确认逻辑，退出唯一入口回归菜单层退出行；原行的完整告警确认条与令牌回传不变。4 个历史契约测试同步适配单入口语义
+
+### 验证
+
+- `npx tsc --noEmit` / `npm run build:ts` 通过（copy-assets 同步 41 个静态资源）
+- 全量 `npm test` 1930 项：1929 通过 / 1 失败——`tests/edge-detector.test.js` 的「prepare 硬超时」墙钟断言（全量并发下 1928ms），单独跑该文件 22/22 全绿，属既有负载抖动，与本期改动无关
+- 本期新增回归：双击预览冲突 7 例、托盘单入口 5 例；托盘系列 180/180 全绿
+
+---
 ## v1.0.27（2026-12-01）—— 剪贴板转 Todo、托盘收窄与发布链修复批次
 
 ### ✨ 新功能

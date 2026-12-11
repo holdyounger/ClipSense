@@ -37,6 +37,13 @@ describe('胶囊 + 状态点 + 单容器 DOM', () => {
 
   test('CSS 胶囊弹跳 + 状态点指示块滑动 + 左右滑动转场 + reduced-motion 降级', () => {
     assert.match(css, /\.view-switch\.tapped\s*\{[^}]*animation:\s*view-switch-pop/);
+    // 2026-12-02 抖动优化：transform 只由 tapped animation 独占，transition 不含 transform
+    const swBlock = css.slice(css.indexOf('.view-switch {'), css.indexOf('.view-switch:hover')).replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.doesNotMatch(swBlock, /transition:\s*transform/, 'transition 不得再叠加 transform（与 animation 抢属性致二次回弹）');
+    const popKf = css.slice(css.indexOf('@keyframes view-switch-pop'), css.indexOf('@keyframes view-switch-pop') + 220);
+    assert.match(popKf, /scale\(1\.04\)/, '弹跳峰值收敛到 1.04（原 1.08+过冲抖动）');
+    assert.match(css, /\.view-switch\.tapped\s*\{[^}]*cubic-bezier\(0\.22,\s*0\.8,\s*0\.28,\s*1\)/, '弹跳用无过冲 ease-out（原 y2=1.5 强过冲）');
+    assert.match(css, /\.view-switch:active\s*\{\s*filter:\s*brightness/, '按压反馈用亮度，避免 scale 与 tapped 动画打架');
     assert.match(css, /\.view-dot-ink\s*\{[^}]*transition:\s*transform/);
     assert.match(css, /@keyframes\s+view-slide-out-left/);
     assert.match(css, /@keyframes\s+view-slide-out-right/);
@@ -47,6 +54,24 @@ describe('胶囊 + 状态点 + 单容器 DOM', () => {
     assert.ok(rmAnchor > 0, '应有切换专属 reduced-motion 块');
     assert.match(css.slice(rmAnchor, rmAnchor + 420), /animation:\s*none\s*!important/);
     assert.doesNotMatch(css, /\.panel-tabs|\.panel-tab\b|\.view-switch-tab|\.view-switch-indicator|\.view-switch-track|\.view-switch-thumb/);
+  });
+
+  test('2026-12-02 首切修复：ghost 半透明起步 + 新内容首帧即见，不再「切了仍是剪贴板」', () => {
+    // 根因：旧 ghost 用 opacity:1 快照盖住 #list，实测前 100ms 待办仅 0.05 → 用户看到剪贴板。
+    const ghostOut = css.slice(css.indexOf('@keyframes view-slide-out-left'), css.indexOf('@keyframes view-slide-out-left') + 200);
+    assert.match(ghostOut, /opacity:\s*0\.4/, 'ghost 半透明起步（原 1.0 不透明快照盖住新视图）');
+    assert.doesNotMatch(ghostOut, /from\s*\{[^}]*opacity:\s*1/, 'ghost 不得从完全不透明起步');
+    // 新内容关键帧不含 opacity 渐变：首帧就完全可见
+    const inRight = css.slice(css.indexOf('@keyframes view-ghost-in-right'), css.indexOf('@keyframes view-ghost-in-right') + 160);
+    const inLeft = css.slice(css.indexOf('@keyframes view-ghost-in-left'), css.indexOf('@keyframes view-ghost-in-left') + 160);
+    assert.doesNotMatch(inRight, /opacity/, '新内容滑入不依赖 opacity 渐显（首帧即可读）');
+    assert.doesNotMatch(inLeft, /opacity/, '新内容滑入不依赖 opacity 渐显（首帧即可读）');
+    // ghost 淡出时长缩短，残留窗口更小
+    assert.match(css, /\.view-ghost\.out-left\s*\{[^}]*animation:\s*view-slide-out-left\s+0\.2s/, 'ghost 0.2s 加速淡出（原 0.34s）');
+    // reduced-motion：ghost 必须显式隐藏，否则 animation:none 让它停在 opacity 默认 1 全程遮挡
+    const rmGhostStart = css.indexOf('.view-ghost.out-left, .view-ghost.out-right', css.indexOf('prefers-reduced-motion'));
+    assert.ok(rmGhostStart > 0, '减弱动效块内应有 ghost 专属规则');
+    assert.match(css.slice(rmGhostStart, rmGhostStart + 200), /opacity:\s*0\s*!important/, '减弱动效下 ghost 直接隐藏，不遮挡新视图');
   });
 });
 

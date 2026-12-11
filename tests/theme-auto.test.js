@@ -357,8 +357,9 @@ describe('托盘定时换色面板（tray-menu.html 真实执行）', () => {
     const view = api.view;
     const cards = view.children.filter((c) => c.className === 'menu-group-card');
     assert.strictEqual(cards.length, 3, '界面层应渲染三张分组卡片');
+    // 第三组标题 2026-12-02 由「数据」改为「历史与标签」（托盘批次三视觉与文案打磨 V7c）
     assert.deepStrictEqual(cards.map((c) => c.children[0].textContent),
-      ['显示与语言', '外观', '数据']);
+      ['显示与语言', '外观', '历史与标签']);
     const appearance = cards[1];
     assert.ok(appearance.children.slice(1).some((c) => c.getAttribute('data-fold') === 'theme'),
       '主题色折叠面板应归入外观卡');

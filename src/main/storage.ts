@@ -54,12 +54,25 @@ interface StorageItem {
     title: string;
     dueText: string;
     dueLabel: string;
+    /** 绝对到期时间 epoch ms（2026-12-03）：仅类型透传，展示层据此随当前时间动态推导 */
+    dueAt?: number;
     priority: 'low' | 'medium' | 'high';
     tags: string[];
     completed: boolean;
     createdAt: number;
     sourceLine?: number;
+    /** 到时间通知（2026-12-07 待办到期提醒）：true 提醒 / false 不提醒 / 缺省 = 有数值 dueAt 即提醒（存量兼容） */
+    notify?: boolean;
+    /** 已提醒的生效时间点（2026-12-07）：去重键，每个生效时间点只提醒一次；仅主进程写 */
+    remindedFor?: number;
+    /** 稍后提醒时间 epoch ms（2026-12-07）：≥ dueAt 时取代 dueAt 成为生效时间；仅主进程写 */
+    snoozeUntil?: number;
   };
+  /**
+   * 条目来源（2026-12-07 待办手动添加）：'manual' = 手动新建待办的宿主条目，仅待办视图可见。
+   * 随加密主 JSON 落盘；不进内容去重集合、不参与启动迁移，清空历史与 LRU 裁剪均保留（spec §3-1 / §3-2）。
+   */
+  origin?: 'manual';
   /** 展开状态持久化到 item 对象：列表重渲染传入同一引用，状态不丢 */
   _expanded?: boolean;
 }
@@ -79,6 +92,26 @@ interface StorageDirs {
 }
 
 /** 标签设置（总开关 + 逐标签开关，2026-09-09） */
+/** 筛选直达项配置（2026-12-07 调研落地）：扁平键独立存储，托盘「界面·筛选直达项」可配。
+ *  快捷键语义：quickAccessImage / quickAccessLink / quickAccessFile / quickAccessPinned。
+ *  默认值（对齐调研拍板）：图片/链接 true，文件/置顶 false —— 文件/置顶撤出直达组，
+ *  但浮层 chip 保留；老用户升级后直达组三按钮变两按钮属预期变化。 */
+interface QuickAccessConfig {
+  image: boolean;
+  link: boolean;
+  file: boolean;
+  pinned: boolean;
+}
+
+/** 主面板 UI 元素显隐配置（2026-12-07 小M 拍板）：扁平键独立存储，托盘「界面·面板元素」可配。
+ *  快捷键语义：showStatsBadge（统计徽章）/ showDateGroups（日期分组头）/ showTagChips（条目标签片）。
+ *  默认全 true —— 三元素本就常驻显示，老用户升级后无感。 */
+interface PanelUiConfig {
+  showStatsBadge: boolean;
+  showDateGroups: boolean;
+  showTagChips: boolean;
+}
+
 interface TagSettings {
   enabled: boolean;
   tags: Record<string, boolean>;
@@ -468,6 +501,62 @@ class HistoryStorage {
   }
 
   /**
+   * 读取筛选直达项配置（2026-12-07）：逐键取值 + 缺省回落（图片/链接开、文件/置顶关）。
+   * 存量用户配置无这四个键 → 全部走默认，渲染层直达组从三按钮变两按钮为预期。
+   */
+  getQuickAccess(): QuickAccessConfig {
+    const cfg = this._readConfig();
+    return {
+      image: cfg.quickAccessImage !== false,
+      link: cfg.quickAccessLink !== false,
+      file: cfg.quickAccessFile === true,
+      pinned: cfg.quickAccessPinned === true,
+    };
+  }
+
+  /**
+   * 写入单个筛选直达项开关（2026-12-07）：扁平键合并写入（_writeConfig 为浅合并 patch，
+   * 不动同文件其他配置）；托盘 checkbox 勾选即写，随后主进程广播 quick-access-changed。
+   */
+  setQuickAccess(key: keyof QuickAccessConfig, value: boolean): void {
+    const keyMap: Record<keyof QuickAccessConfig, string> = {
+      image: 'quickAccessImage', link: 'quickAccessLink',
+      file: 'quickAccessFile', pinned: 'quickAccessPinned',
+    };
+    const flatKey = keyMap[key];
+    if (!flatKey) return;
+    this._writeConfig({ [flatKey]: value === true });
+  }
+
+  /**
+   * 读取主面板 UI 元素显隐配置（2026-12-07）：逐键取值 + 缺省回落全 true。
+   * 存量用户配置无这三个键 → 全部走默认，三元素照常显示为预期。
+   */
+  getPanelUiConfig(): PanelUiConfig {
+    const cfg = this._readConfig();
+    return {
+      showStatsBadge: cfg.showStatsBadge !== false,
+      showDateGroups: cfg.showDateGroups !== false,
+      showTagChips: cfg.showTagChips !== false,
+    };
+  }
+
+  /**
+   * 写入单个面板元素显隐开关（2026-12-07）：扁平键合并写入（_writeConfig 为浅合并 patch，
+   * 不动同文件其他配置）；托盘 checkbox 勾选即写，随后主进程广播 panel-ui-changed。
+   */
+  setPanelUiConfig(key: keyof PanelUiConfig, value: boolean): void {
+    const keyMap: Record<keyof PanelUiConfig, string> = {
+      showStatsBadge: 'showStatsBadge',
+      showDateGroups: 'showDateGroups',
+      showTagChips: 'showTagChips',
+    };
+    const flatKey = keyMap[key];
+    if (!flatKey) return;
+    this._writeConfig({ [flatKey]: value === true });
+  }
+
+  /**
    * 读取「已展示过欢迎页」的版本（2026-09-30 升级欢迎页）
    * 语义：缺省视为空串（首次安装从未展示过）
    */
@@ -498,6 +587,30 @@ class HistoryStorage {
    */
   setAltPassTipShown(): void {
     this._writeConfig({ altPassTipShown: true });
+  }
+
+  /**
+   * AI 语义识别总开关（2026-12-02 托盘解耦）：独立于「自动打标签」，
+   * 控制语义底座（Todo 打分 + 语义标签）是否运行。缺省 true（存量用户保持启用）。
+   */
+  getSemanticEnabled(): boolean {
+    return this._readConfig().semanticEnabled !== false;
+  }
+
+  setSemanticEnabled(enabled: boolean): void {
+    this._writeConfig({ semanticEnabled: !!enabled });
+  }
+
+  /**
+   * AI 语义标签开关（2026-12-02 托盘子菜单优化）：独立于「AI 智能识别」总开关，
+   * 只控制语义标签产出；关闭时引擎照跑、Todo 打分保留。缺省 true。
+   */
+  getSemanticTagsEnabled(): boolean {
+    return this._readConfig().semanticTagsEnabled !== false;
+  }
+
+  setSemanticTagsEnabled(enabled: boolean): void {
+    this._writeConfig({ semanticTagsEnabled: !!enabled });
   }
 
   /** 桌宠舞台位置（P0 spike）：缺省 null = 从未拖拽过（用默认右下定位） */

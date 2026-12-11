@@ -72,13 +72,16 @@ interface IndexMainWindow {
   blur: () => void;
   setVisibleOnAllWorkspaces: (visible: boolean, options?: { visibleOnFullScreen?: boolean }) => void;
   setAlwaysOnTop: (flag: boolean, level?: string) => void;
+  setSkipTaskbar: (skip: boolean) => void;
   removeMenu: () => void;
   loadFile: (filePath: string) => unknown;
   loadURL: (url: string) => unknown;
   destroy: () => void;
   webContents: IndexWebContents;
   /** 原生 HWND（Z 序回退抓粘贴目标用，win x64 为 8 字节指针 Buffer） */
-  getNativeWindowHandle: () => Buffer;}
+  getNativeWindowHandle: () => Buffer;
+  /** 事件订阅（show 重申 NOACTIVATE / close 拦截，2026-12-01 / 12-11） */
+  on: (event: string, listener: (...args: any[]) => void) => void;}
 
 /** 触发条舞台窗口（主窗口面 + 贴边标记动态写入） */
 interface IndexTriggerWindow extends IndexMainWindow {
@@ -185,10 +188,18 @@ interface IndexStorageApi {
   setMaxHistory: (max: number) => void;
   getTagSettings: () => IndexTagSettings;
   setTagSettings: (settings: IndexTagSettings) => void;
+  getQuickAccess: () => { image: boolean; link: boolean; file: boolean; pinned: boolean };
+  setQuickAccess: (key: 'image' | 'link' | 'file' | 'pinned', value: boolean) => void;
+  getPanelUiConfig: () => { showStatsBadge: boolean; showDateGroups: boolean; showTagChips: boolean };
+  setPanelUiConfig: (key: 'showStatsBadge' | 'showDateGroups' | 'showTagChips', value: boolean) => void;
   getLastShownVersion: () => string;
   setLastShownVersion: (v: string) => void;
   getAltPassTipShown: () => boolean;
   setAltPassTipShown: () => void;
+  getSemanticEnabled: () => boolean;
+  setSemanticEnabled: (enabled: boolean) => void;
+  getSemanticTagsEnabled: () => boolean;
+  setSemanticTagsEnabled: (enabled: boolean) => void;
   getPetPosition: () => { x: number; y: number } | null;
   setPetPosition: (pos: { x: number; y: number }) => void;
   getPetScale: () => number;
@@ -304,6 +315,7 @@ const { buildTriggerScript, DRAWER } = require('./trigger-anim') as typeof impor
 const { FocusTracker } = require('./focus-tracker') as typeof import('./focus-tracker');
 const updater = require('./updater') as typeof import('./updater');
 const skillsService = require('./skills-service') as typeof import('./skills-service');
+const { semanticEngine } = require('./semantic-engine') as typeof import('./semantic-engine');
 const { WINDOW_WIDTH, WINDOW_HEIGHT } = require('./window-dims') as typeof import('./window-dims');
 const crashDump = require('./crash-dump') as typeof import('./crash-dump');
 const { normalizeScale, normalizeHideMode, buildPetStageBounds, clampPetPosition, computePetIgnore, computePetHit, isInPetShowGrace, computeCtxPullBack, shouldShowPetTrayItems, isDebugMenuAllowed } = require('./pet-manager') as typeof import('./pet-manager');
@@ -315,6 +327,21 @@ const { DEFAULT_ACCENT: TRAY_ICON_DEFAULT_ACCENT, renderTrayIconPng } = require(
 const StatsModule = require('./stats') as typeof import('./stats');
 // 文件预览纯函数（2026-11-30 图片放大与文件预览）：分类/读取/格式化直测缝
 const fp = require('./file-preview') as typeof import('./file-preview');
+// 待办手动添加与到期提醒（2026-12-07 REQ-待办手动添加与到期提醒）：纯逻辑（零 electron 依赖）与提醒窗
+// 生命周期（electron 经参数注入）分属两个模块，均可被 node:test 直测；接线方法集中在 pushHistory 之后
+const { scanDueReminders, effectiveReminderAt, isSensitiveTodo, truncateNotifyTitle, normalizeManualTodo } = require('./todo-reminder') as typeof import('./todo-reminder');
+const { createTodoNotifyWindow } = require('./todo-notify-window') as typeof import('./todo-notify-window');
+type TodoNotifyHandle = ReturnType<typeof import('./todo-notify-window')['createTodoNotifyWindow']>;
+type ReminderTodoView = import('./todo-reminder').ReminderTodoView;
+/** 待办到期扫描间隔（spec C1：主进程每 5s 扫描） */
+const TODO_REMINDER_SCAN_MS = 5000;
+/**
+ * 提醒窗空闲预热延时（编排裁定 2026-12-07：懒建 + 启动后预热）：须早于首次扫描（init 后 5s），
+ * 让页面与主题在首条提醒前就绪（首条提醒即时出现），又不拖慢开机首秒。
+ */
+const TODO_NOTIFY_WARMUP_MS = 3000;
+/** todo:create 返回形态（spec §5.2） */
+type TodoCreateResult = { ok: boolean; id?: string; error?: string };
 
 // ==================== 修饰键键态探针（2026-10-13，Alt 按住穿透） ====================
 // 面板 WS_EX_NOACTIVATE 不夺焦：用户按 Alt 时系统焦点在目标应用，渲染层收不到
@@ -322,6 +349,13 @@ const fp = require('./file-preview') as typeof import('./file-preview');
 // koffi 惰性绑定：首次探针调用才 require；绑定失败/非 win32 恒 false = 功能自动禁用。
 // VK_MENU(0x12) = Alt：左右 Alt 共享同一虚键码，一次查询覆盖两键。
 const VK_MENU = 0x12;
+/** 托盘调试项 label（2026-12-02 批次三 M5）：DevTools 被直接关窗复位后，按 label 向浮窗
+ *  推送 tray-menu:state-patch 纠正勾选态，须与 _trayTemplate 里对应调试项一字不差。
+ *  监听处不把调试项名写成带引号的 label 字面量：既有守卫（debug-modes-split / tray-design-fixes）
+ *  按「label: + 带引号调试项名」定位托盘模板项，createWindow 位于模板之前，补丁行会抢走
+ *  首个命中。本注释同样不得出现该字面量形态（matchAll 会连注释一起数）。 */
+const TRAY_DEBUG_LABEL_MAIN_PANEL = '调试模式（主面板 DevTools）';
+const TRAY_DEBUG_LABEL_PET = '调试模式（桌宠 DevTools）';
 let _modUser32: { GetAsyncKeyState: (vk: number) => number } | null = null;
 let _modBindLogged = false; // 一次性诊断：绑定失败静默 = 整条链路死掉且无提示
 let _lastRawMod: boolean | null = null; // 原始键态变化检测（仅在变化拍落盘，不刷屏）
@@ -398,6 +432,36 @@ function _isMacOptionDown(): boolean {
   }
 }
 
+/**
+ * FFI 绑定自检（2026-12-01 双击粘贴三轮失效根因）：
+ * koffi 原生模块 @koromix/koffi-win32-x64/win32_x64/koffi.node 是 optionalDependency，
+ * npm ci --omit=optional / 半途中断的 npm install / 误跑架构清理脚本都会让它缺失。
+ * 缺失时所有 FFI 能力（NOACTIVATE 点击不夺焦 / 前台目标捕获 / pasteTo 注入）
+ * 全部静默降级：面板点击照常抢焦、双击永远 not-bound，而 console.warn 在打包版
+ * 不可见——三轮修复都把时间花在"焦点切换"上，真凶是这行 require 失败。
+ * 这里在启动阶段主动探测并把结论写到 _modDiag（用户可取证的持久化通道），
+ * 同时在 dev 模式弹一次对话框，避免再次静默数日。
+ * @returns true=可用；false=缺失或加载失败
+ */
+function _diagnoseFfiBinding(): boolean {
+  if (process.platform !== 'win32') return true; // mac 走 CGEvent，单独有 AX 探测
+  try {
+    const koffi = require('koffi');
+    const user32 = koffi.load('user32.dll');
+    // 真正触发函数绑定（load 本身不加载 .node 之外的内容；func 才解析符号）
+    user32.func('intptr_t __stdcall GetForegroundWindow()');
+    _modDiag('[FFI] koffi/user32 绑定正常（NOACTIVATE + 目标捕获 + Ctrl+V 注入全部可用）');
+    return true;
+  } catch (err) {
+    const msg = (err as Error).message;
+    _modDiag('[FFI] ❌ koffi/user32 绑定失败：' + msg);
+    _modDiag('[FFI] 影响：NOACTIVATE 不生效（点击夺焦）、前台目标捕获=0、pasteTo=not-bound');
+    _modDiag('[FFI] 修复：npm rebuild koffi 或 npm install 后重启（检查 node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node）');
+    console.error('[FFI] koffi 原生绑定缺失，双击粘贴/点击不夺焦全部失效：', msg);
+    return false;
+  }
+}
+
 // 尽早启动 Crashpad：覆盖主/渲染/GPU/native 崩溃，本地 .dmp 不上传（先于 app ready）
 crashDump.startCrashReporter();
 
@@ -451,6 +515,21 @@ class ClipboardSpikeApp {
   /** 托盘菜单调试模式（2026-11-30 小M）：独立 config 键 trayMenuDebugMode。
    *  2026-12-01 起恢复跨重启：窗口懒创建，加载完成后按勾选态自动弹 DevTools。 */
   _trayMenuDebugMode: boolean = false;
+  /** 检查更新窗口调试模式（2026-12-02）：独立 config 键 updateWindowDebugMode。
+   *  懒创建窗口，加载完成后按勾选态自动弹 DevTools；与其余三处调试开关互不串用。 */
+  _updateWindowDebugMode: boolean = false;
+  /** 主面板是否保持「点击不夺焦」常态（2026-12-01 双击粘贴二次修复）。
+   *  NOACTIVATE 样式可能被 show()/showInactive() 重置（桌宠早有同款 topmost 丢失），
+   *  故在窗口 'show' 事件里按本标志重申；搜索输入时临时置 false 允许聚焦。 */
+  _mainPanelKeepNoActivate: boolean = true;
+  /** 应用正在退出（2026-12-11 关窗恢复修复）：before-quit 置位。
+   *  close 拦截器据此区分「用户/系统关窗」与「退出应用」——前者改隐藏保活，
+   *  后者放行销毁，避免托盘应用退出时被 close 拦截挂住。 */
+  _isQuitting: boolean = false;
+  /** 前台窗口跟踪轮询（2026-12-01 四修·切窗场景）：面板常显时 tracked 原先只在
+   *  唤出瞬间抓一次，用户切到别的程序后再双击仍粘旧目标。每 200ms 抓一次真实
+   *  前台（非自身/非瞬态/可见），命中即刷新 tracked；面板自身被过滤不覆盖。 */
+  _fgTrackPollId: ReturnType<typeof setInterval> | null = null;
   /** 点击桌宠是否同时唤出主面板（2026-11-13 动作/窗口解耦开关）。
    *  缺省 false：单击桌宠只播反应动作，不弹主面板窗口。显式入口（Alt+V / 托盘 /
    *  贴边热区 / 右键「显示面板」）不受此开关影响；托盘可重新勾选恢复旧行为。 */
@@ -461,10 +540,25 @@ class ClipboardSpikeApp {
   trayMenuWindow: MenuWindowWindow | null = null; // 统一托盘菜单浮窗（2026-11-16，懒创建单例，含透明度滑块）
   /** 托盘浮窗 z-order 保活定时器（2026-11-30）：仅 show→hide 会话期持有 */
   _trayMenuTopKeepId: ReturnType<typeof setInterval> | null = null;
+  /** 贴边条 z-order 保活定时器（2026-12-01）：触发条可见期持有，防被其他程序盖住 */
+  _triggerTopKeepId: ReturnType<typeof setInterval> | null = null;
   /** 隐藏期拒绝陈旧显示请求（2026-11-30「Esc 关窗后又弹出」）：
    *  hide 置位、下一次显式 _showTrayMenu() 清零；在途 measured 无法把窗复活。 */
   _trayMenuShowSuppressed: boolean = false;
+  /** 取色器期间 blur 让位（2026-12-02 批次三 M6 / P-3）：渲染层打开系统取色器前发
+   *  tray-menu:hold-blur=true——取色器夺焦触发的 blur 不收起菜单（否则 <input type=color>
+   *  的宿主窗口消失，取色结果无处落脚）；取色器关闭后发 false 恢复「失焦即收」。
+   *  显式重开 / 浮窗隐藏 / 关窗一律复位，另有 120s 兜底定时器防释放消息丢失。 */
+  _trayMenuHoldBlur: boolean = false;
+  _trayMenuHoldBlurTimer: ReturnType<typeof setTimeout> | null = null; // 120s 兜底：到点自动清位
   skillsWindow: MenuWindowWindow | null = null; // 形象工坊：Skills 预览 + 多平台导入浮窗（2026-11-18，懒创建单例）
+  updateWindow: MenuWindowWindow | null = null; // 检查更新独立窗（2026-12-01，懒创建单例；下载进度实时展示）
+  /** 待办到期提醒窗句柄（2026-12-07 待办手动添加与到期提醒）：_initTodoReminder 创建；提醒模块任何异常只落诊断，不影响启动 */
+  _todoNotify: TodoNotifyHandle | null = null;
+  /** 待办到期扫描定时器（5s；2026-12-07）：init 启动，before-quit 经 _disposeTodoReminder 释放 */
+  _todoReminderTimer: ReturnType<typeof setInterval> | null = null;
+  /** 提醒窗空闲预热定时器（3s；2026-12-07）：init 启动并 unref，before-quit 经 _disposeTodoReminder 释放 */
+  _todoNotifyWarmupTimer: ReturnType<typeof setTimeout> | null = null;
   _menuShownAt: number = 0;
   _menuWinPollId: ReturnType<typeof setInterval> | null = null; // 菜单窗出界关闭轮询（2026-11-16 主进程接管）
   _menuWinReveal: (() => void) | null = null; // 菜单窗显示回调（loadFile promise / did-finish-load 双路触发）
@@ -492,6 +586,12 @@ class ClipboardSpikeApp {
     });
     // 自定义标签规则注入（标签体系二期，2026-10-11）
     this.monitor.setCustomRules(this.storage.getCustomRules());
+    // 语义底座三层开关（2026-12-02 托盘优化）：
+    //   setEnabled  = AI 智能识别总开关（引擎启停 + Todo 打分）
+    //   semanticTagsEnabled = AI 语义标签开关（只控语义标签，引擎照跑）
+    //   tagSettings = 自动打标签总开关/单项（规则 + 语义标签共用）
+    semanticEngine.setEnabled(this.storage.getSemanticEnabled());
+    semanticEngine.setTagOptions(this._semanticTagOptions());
     this.edgeDetector = null;
   }
 
@@ -543,6 +643,19 @@ class ClipboardSpikeApp {
       if (!mw || mw.isDestroyed()) return;
       try { mw.webContents.openDevTools({ mode: 'detach' }); _modDiag('[MainPanel] DevTools opened (config)'); } catch (_) { }
     });
+    // DevTools 被直接关窗（2026-12-02 批次三 M5，写法对齐托盘菜单窗/更新窗口的 devtools-closed）：
+    // 此前只有托盘菜单窗与更新窗口监听，主面板 DevTools 被用户直接关掉（或 F12 关）后
+    // _mainPanelDebugMode 不复位——托盘里仍显示勾选，再点一次只是把标志落回 false，要点两次
+    // 才重开。复位标志 + 落盘 false + 诊断日志；不隐藏任何窗口。经托盘取消勾选触发的关闭
+    // 走到这里时标志已是 false，不重复落盘/不重复推送。托盘浮窗若开着，同步纠正勾选态（P-2）。
+    this.mainWindow!.webContents.on('devtools-closed', () => {
+      if (this._mainPanelDebugMode) {
+        this._mainPanelDebugMode = false;
+        try { this.storage._writeConfig({ mainPanelDebugMode: false }); } catch (_) { }
+        _modDiag('[MainPanel] DevTools closed directly; debug toggle reset');
+        this._patchTrayMenuState([{ label: TRAY_DEBUG_LABEL_MAIN_PANEL, checked: false }]);
+      }
+    });
     // macOS：跨 Space 常驻 + 浮动层级置顶（全屏应用之上仍可唤出；不占 Dock/Cmd+Tab）
     if (process.platform === 'darwin') {
       this.mainWindow!.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -555,20 +668,58 @@ class ClipboardSpikeApp {
       // 桌宠窗口（pet-manager）早已用此级别，主面板和桌宠保持一致的置顶强度。
       try { this.mainWindow!.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { /* 降级：保留构造器 alwaysOnTop: true */ }
     }
-    // 2026-09-10 焦点模型回切：不再强制 NOACTIVATE——实机三轮验证不夺焦模型
-    // 与搜索键盘交互（Ctrl+F/打字/输入法）根本冲突。双击粘贴的焦点恢复由
-    // PasteBridge 原子恢复+注入承担。如需回滚：恢复下一行调用即可。
-    // this._applyNoActivate(this.mainWindow);
+    // 2026-12-01 双击粘贴根因修复：主面板常态 WS_EX_NOACTIVATE，鼠标点击列表
+    // 不再把 Windows 前台从目标窗口（如 WorkBuddy 输入框）抢到面板自身。
+    // 早前的「焦点模型回切」是为保 Ctrl+F/输入法可达，但代价是第一次点击就
+    // 夺焦 → 双击时目标已失焦、注入的 Ctrl+V 落空。现在改为按需切换：
+    // 常态 NOACTIVATE（点击不夺焦），只有 focus-search（搜索输入）才临时
+    // 移除样式允许聚焦，blur-search / 面板隐藏后恢复。
+    this._applyNoActivate(this.mainWindow!);
+    // 每次 show 后重申 NOACTIVATE（2026-12-01 二次修复）：Electron/Windows 的
+    // hide→show 周期可能重置 EXSTYLE（桌宠 topmost 丢失同款），不重申则第一次
+    // 点击列表又会激活面板、抢走 WorkBuddy 输入框焦点。搜索态由标志豁免。
+    this.mainWindow!.on('show', () => {
+      if (this._mainPanelKeepNoActivate && this.mainWindow && !this.mainWindow.isDestroyed()) {
+        this._applyNoActivate(this.mainWindow!);
+      }
+      // 2026-12-11 关窗恢复修复：skipTaskbar 同样会在 hide→show / 样式写入
+      // 周期丢失（与 NOACTIVATE 同类）。偶发丢失时 Windows 会给主面板生成
+      // 任务栏按钮，用户从任务栏关窗即销毁 mainWindow，之后再无唤出路径。
+      // 与 NOACTIVATE 一致在 show 后重申，幂等且不改焦点。
+      if (process.platform === 'win32' && this.mainWindow && !this.mainWindow.isDestroyed()) {
+        try { this.mainWindow.setSkipTaskbar(true); } catch (_) { /* 平台不支持则忽略 */ }
+      }
+    });
 
-    // 独立的边缘触发条窗口。Windows: 24px 抽屉舞台；macOS(2026-11-11 原生化):
-    // 14px 舞台(把手 4 + 边距 2 + 脉冲扩宽余量 8),样式/脚本/窗口参数按平台分支。
+    // 2026-12-11 关窗恢复修复：托盘应用的「关闭窗口」入口不能销毁主窗口。
+    // 旧实现无 close 拦截：任务栏按钮偶发出现后用户关窗 → mainWindow.isDestroyed()
+    // 恒 true，edge-detector 所有唤出路径早退，进程靠托盘驻留但面板永不再现。
+    // 非退出态改为「复位状态 + 隐藏」，退出态（before-quit 置位）原样放行。
+    this.mainWindow!.on('close', (e: { preventDefault: () => void }) => {
+      if (this._isQuitting) return;
+      e.preventDefault();
+      if (this.edgeDetector) {
+        this.edgeDetector.notifyExternalHide(); // 作废在途 show/hide 链 + 复位 isWindowVisible
+      }
+      const mw = this.mainWindow;
+      if (mw && !mw.isDestroyed()) {
+        if (mw.isVisible()) mw.hide();
+      }
+    });
+
+    // 独立的边缘触发条窗口。Windows: 30px 抽屉舞台（2026-12-01 规范定稿，原 24px，
+    // = 可见条 12 + 抽屉行程 18）；macOS(2026-11-11 原生化):
+    // 26px 舞台(胶囊 18 + 边距/光晕余量),样式/脚本/窗口参数按平台分支。
     const isMacBar = process.platform === 'darwin';
     const MAC_STAGE_WIDTH = 26; // 胶囊 18 + 边距 4 + 悬停退让 2 + 光晕余量 2
     this.triggerWindow = new BrowserWindow({
-      // V1.0.4 抽屉舞台（2026-09-17 动画卡顿+闪烁优化）：物理窗口固定 24px
-      // = DRAWER.restWidth(6) + DRAWER.travel(18)，动画全程零 resize——
+      // V1.0.4 抽屉舞台（2026-09-17 动画卡顿+闪烁优化）：物理窗口固定 30px
+      // = DRAWER.restWidth(12) + DRAWER.travel(18)，动画全程零 resize——
       // transparent 窗口 setBounds 触发 DWM 表面重分配，是实机「弹出动画
       // 卡顿 + 闪烁一次」的根因。多余 18px 点击穿透（见下方 setIgnoreMouseEvents）。
+      // 2026-12-01 规范定稿：restWidth 6→12（16 过大回退），travel 18 不变；高度由
+      // _finishHideAnimation 每次 setBounds 覆盖（Windows/macOS 均 56），此处
+      // 构造期 56 即最终值。
       width: isMacBar ? MAC_STAGE_WIDTH : DRAWER.restWidth + DRAWER.travel,
       height: 56,
       frame: false,
@@ -607,7 +758,7 @@ class ClipboardSpikeApp {
 #bar.pulse { animation:clipSenseBarPulse 1.1s ease; }
 @keyframes clipSenseChevPulse { 0%,100% { transform:translateX(0); color:rgba(60,60,67,.45); } 16% { transform:translateX(-4px); color:color-mix(in srgb, var(--accent,#6c5ce7) 95%, transparent); } 50% { transform:translateX(-1px); color:color-mix(in srgb, var(--accent,#6c5ce7) 70%, transparent); } }
 #bar.pulse::after { animation:clipSenseChevPulse 1.1s ease; }`
-      : `#bar { position:fixed; top:0; bottom:0; left:0; width:6px; background:linear-gradient(180deg,var(--accent-hover,#a29bfe),var(--accent,#6c5ce7)); border-radius:0 6px 6px 0; box-shadow:0 0 8px color-mix(in srgb, var(--accent,#6c5ce7) 80%, transparent); }
+      : `#bar { position:fixed; top:0; bottom:0; left:0; width:12px; background:linear-gradient(180deg,var(--accent-hover,#a29bfe),var(--accent,#6c5ce7)); border-radius:0 6px 6px 0; box-shadow:0 0 8px color-mix(in srgb, var(--accent,#6c5ce7) 80%, transparent); }
 #bar.right { left:auto; right:0; border-radius:6px 0 0 6px; transform-origin:right center; }
 #bar.left { left:0; border-radius:0 6px 6px 0; transform-origin:left center; }`;
     const barScriptOverride = isMacBar
@@ -636,14 +787,14 @@ window.__clipSenseBarHover = function (on) {
         ${barCss}
         /* 新条目动画·贴边态 V0.5「真抽屉」（2026-09-12，小M 核定）：
            新内容到达 = 抽屉拉开 → 内容塞入 → 抽屉推回关上（三段状态迁移，
-           「关好了」=「已收纳」的确认感）。窗口静止 6px（命中区决策不变），
+           「关好了」=「已收纳」的确认感）。窗口静止 12px（2026-12-01 规范定稿，命中区同步），
            动画期间由主进程临时扩宽 DRAWER.travel px 给横向拉出空间，播完缩回。
            #cavity = 柜内亮光层：抽屉拉开后露出的柜体内辉（#bar 下层，
            拉开段随开口渐亮，推回段指数收熄——能量被封闭在柜内）。
            #bead = 光珠（新内容具象）：坠入缝隙被吞。方向由回放器按 bar.className
            镜像（right 边向左拉出 = -dx，left 边向右拉出 = +dx）。 */
         #cavity {
-          position:fixed; top:4px; bottom:4px; width:24px; pointer-events:none;
+          position:fixed; top:4px; bottom:4px; width:30px; pointer-events:none;
           border-radius:4px; opacity:0;
         }
         #bead {
@@ -660,13 +811,32 @@ window.__clipSenseBarHover = function (on) {
         ${barScriptOverride}
       </script></body></html>
     `)}`);
-    // 舞台多余 18px 不拦截点击：唤出判定走主进程轮询（OS 光标 vs 屏缘 6px 热区），
+    // 舞台多余 18px 不拦截点击：唤出判定走主进程轮询（OS 光标 vs 屏缘 12px 热区），
     // 与窗口命中无关；纯点击穿透，下层窗口在贴边条区域正常可交互。
     if (process.platform === 'darwin') {
       this.triggerWindow!.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
       this.triggerWindow!.setAlwaysOnTop(true, 'floating');
+    } else if (process.platform === 'win32') {
+      // 贴边条被其他程序遮挡修复（2026-12-01）：构造器 alwaysOnTop:true 只是
+      // normal 置顶级别，会被其他 screen-saver 级窗口 / 全屏应用盖住。升到与主面板、
+      // 桌宠、托盘菜单一致的 screen-saver 带（HWND_TOPMOST + WS_EX_TOOLWINDOW），
+      // 副作用「不占 Alt+Tab」与 triggerWindow 既有 skipTaskbar 语义一致。
+      try { this.triggerWindow!.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { /* 降级：保留构造器 alwaysOnTop */ }
     }
     this.triggerWindow!.setIgnoreMouseEvents(true);
+    // 贴边条 z-order 保活（2026-12-01）：同处 screen-saver 带内按「最后 moveTop 者
+    // 在上」排序，其他置顶窗口（含本应用主面板/桌宠 self-heal）moveTop 会把贴边条
+    // 盖住。可见期每 120ms 重申 z 序（对齐托盘浮窗/桌宠菜单保活口径）；moveTop 不
+    // 改几何、不改焦点，零闪烁且与 NOACTIVATE / 点击穿透语义兼容。hide/closed 停表。
+    this.triggerWindow!.on('show', () => {
+      // hide→show 可能重置置顶带资格（同主面板 NOACTIVATE 重申）：show 时重申级别。
+      if (process.platform === 'win32' && this.triggerWindow && !this.triggerWindow.isDestroyed()) {
+        try { this.triggerWindow.setAlwaysOnTop(true, 'screen-saver'); } catch (_) {}
+      }
+      this._startTriggerTopKeep();
+    });
+    this.triggerWindow!.on('hide', () => this._stopTriggerTopKeep());
+    this.triggerWindow!.on('closed', () => this._stopTriggerTopKeep());
     // did-finish-load 触发时舞台窗口已同步创建（赋值先于 loadURL 返回）；! 收窄闭包内访问
     this.triggerWindow!.webContents.on('did-finish-load', () => {
       // 边样式（className/cavity 渐变方向/光珠锚点）统一由注入脚本的
@@ -756,9 +926,16 @@ window.__clipSenseBarHover = function (on) {
   /** 托盘菜单模板（原 Menu.buildFromTemplate 数组原地搬移，click 业务逻辑零改动）。
    *  由 _traySerialize() 转成可下发模型；透明度两入口在序列化时转为内嵌滑块节点。 */
   _trayTemplate(): any[] {
+    // 筛选直达项初值快照（2026-12-07 调研落地）：默认 图片/链接 开、文件/置顶 关
+    const qa = this.storage.getQuickAccess();
+    // 面板元素显隐初值快照（2026-12-07 小M 拍板）：统计徽章/日期分组/标签 chips 默认全开。
+    // 经 self 方法取值（同 _buildHideDelaySubmenu 等模板 self 调用惯例），不直调 storage——
+    // 既有 quick-access-config 测试的 storage 桩无此方法，间接层让其 proxy 兜底不炸。
+    const pui = this._panelUiPrefs();
     return [
       { label: '显示/隐藏', click: () => this.toggleWindow() },
-      { label: '检查更新', click: () => this._checkUpdateFromTray() },
+      // 2026-12-01：检查更新改为独立窗口（原气泡通知无进度展示），开窗即自动检查
+      { label: '检查更新', click: () => this._showUpdateWindow() },
       {
         label: '语言 / Language',
         submenu: [
@@ -767,11 +944,15 @@ window.__clipSenseBarHover = function (on) {
         ],
       },
       {
+        // closeOnClick（2026-12-02）：checkbox/radio 默认 keepOpen（点完不关窗），但本组例外——
+        // 切模式会 _applyHideMode + initTray 重建托盘，桌宠段（点击唤出/大小/形象/桌宠 DevTools）
+        // 的 visible 门控随之变化，而打开中的浮窗不重发 tray-menu:init，继续开着就会显示
+        // 已失效的桌宠项（或看不到新出现的桌宠项）。故维持点完即关，重开即见正确结构。
         label: '隐藏模式',
         submenu: [
-          { label: '桌宠（实验）', type: 'radio', checked: this._getHideMode() === 'pet', click: () => this._setHideMode('pet') },
-          { label: '贴边', type: 'radio', checked: this._getHideMode() === 'edge', click: () => this._setHideMode('edge') },
-          { label: '纯隐藏', type: 'radio', checked: this._getHideMode() === 'hidden', click: () => this._setHideMode('hidden') },
+          { label: '桌宠（实验）', type: 'radio', checked: this._getHideMode() === 'pet', closeOnClick: true, click: () => this._setHideMode('pet') },
+          { label: '贴边', type: 'radio', checked: this._getHideMode() === 'edge', closeOnClick: true, click: () => this._setHideMode('edge') },
+          { label: '纯隐藏', type: 'radio', checked: this._getHideMode() === 'hidden', closeOnClick: true, click: () => this._setHideMode('hidden') },
         ],
       },
       {
@@ -882,6 +1063,28 @@ window.__clipSenseBarHover = function (on) {
         },
       },
       {
+        // 检查更新窗口 DevTools（2026-12-02）：此前更新窗口是唯一无调试入口的窗口。
+        // 独立状态 _updateWindowDebugMode（不复用其他三处）；仅 start:dev 可见。
+        // 窗口懒创建——勾选时若窗口尚未打开，配置落盘后下次开窗 did-finish-load 自动弹。
+        label: '调试模式（更新窗口 DevTools）',
+        visible: this._debugAllowed(),
+        type: 'checkbox',
+        checked: this._updateWindowDebugMode,
+        click: (menuItem: { checked: boolean }) => {
+          this._updateWindowDebugMode = menuItem.checked;
+          try { this.storage._writeConfig({ updateWindowDebugMode: menuItem.checked }); } catch (_) { }
+          const uw = this.updateWindow;
+          if (!uw || uw.isDestroyed()) return; // 窗口未开：配置已落盘，下次开窗自动弹
+          if (menuItem.checked) {
+            uw.webContents.openDevTools({ mode: 'detach' });
+            _modDiag('[UpdateWindow] DevTools opened (tray debug toggle)');
+          } else {
+            try { uw.webContents.closeDevTools(); } catch (_) { }
+            _modDiag('[UpdateWindow] DevTools closed (tray debug toggle)');
+          }
+        },
+      },
+      {
         label: '关于 ClipSense',
         click: () => this._showAboutDialog(),
       },
@@ -903,9 +1106,9 @@ window.__clipSenseBarHover = function (on) {
         type: 'checkbox',
         checked: this.edgeDetector ? this.edgeDetector.isPinned : false,
         click: (menuItem: { checked: boolean }) => {
-          if (this.edgeDetector) {
-            this.edgeDetector.setPinned(menuItem.checked);
-          }
+          // 固定状态持久化（2026-12-02 小M）：勾选/取消统一经 _setWindowPinned 落盘
+          //（config.windowPinned），重启后保持上次状态；此前只写内存，重启即丢。
+          this._setWindowPinned(menuItem.checked);
         },
       },
       {
@@ -936,6 +1139,30 @@ window.__clipSenseBarHover = function (on) {
         label: '自动打标签',
         submenu: this._buildTagSettingsSubmenu(),
       },
+      {
+        // 筛选直达项（2026-12-07 调研落地）：头部直达按钮组按配置渲染，
+        // 默认 图片/链接 两按钮；文件/置顶撤出直达组但浮层 chip 保留。
+        // 本组四 checkbox 勾选即写配置并实时广播生效（对齐 petClickSummon 模式）。
+        // checkbox 语义 keepOpen：序列化器对 checkbox 默认 keepOpen（点完不关窗，连续勾选）。
+        label: '筛选直达项',
+        submenu: [
+          { label: '图片', type: 'checkbox', checked: qa.image, click: (menuItem: { checked: boolean }) => this._setQuickAccess('image', menuItem.checked) },
+          { label: '链接', type: 'checkbox', checked: qa.link, click: (menuItem: { checked: boolean }) => this._setQuickAccess('link', menuItem.checked) },
+          { label: '文件', type: 'checkbox', checked: qa.file, click: (menuItem: { checked: boolean }) => this._setQuickAccess('file', menuItem.checked) },
+          { label: '置顶', type: 'checkbox', checked: qa.pinned, click: (menuItem: { checked: boolean }) => this._setQuickAccess('pinned', menuItem.checked) },
+        ],
+      },
+      {
+        // 面板元素显隐（2026-12-07 小M 拍板）：主面板统计徽章/日期分组/标签 chips 三项可配，
+        // 默认全开（老用户无感）。同「筛选直达项」模式：checkbox 语义 keepOpen（序列化器对
+        // checkbox 默认 keepOpen，点完不关窗），勾选即写配置并实时广播生效。
+        label: '面板元素',
+        submenu: [
+          { label: '统计徽章', type: 'checkbox', checked: pui.showStatsBadge, click: (menuItem: { checked: boolean }) => this._setPanelUi('showStatsBadge', menuItem.checked) },
+          { label: '日期分组', type: 'checkbox', checked: pui.showDateGroups, click: (menuItem: { checked: boolean }) => this._setPanelUi('showDateGroups', menuItem.checked) },
+          { label: '标签 chips', type: 'checkbox', checked: pui.showTagChips, click: (menuItem: { checked: boolean }) => this._setPanelUi('showTagChips', menuItem.checked) },
+        ],
+      },
       { type: 'separator' },
       { type: 'separator' },
       { label: '退出', click: () => { this.monitor.finalizeClear(); this.monitor.flushSync(); app.exit(0); } },
@@ -949,6 +1176,34 @@ window.__clipSenseBarHover = function (on) {
     return isDebugMenuAllowed(app.isPackaged, process.env.NODE_ENV);
   }
 
+  /** 筛选直达项开关（2026-12-07 调研落地）：托盘勾选即落盘 + 广播主面板实时重建按钮组
+   *  （对齐 petClickSummon 模式：_writeConfig + 立即应用；写失败不影响广播降级值）。 */
+  _setQuickAccess(key: 'image' | 'link' | 'file' | 'pinned', value: boolean): void {
+    try { this.storage.setQuickAccess(key, value); } catch (_) { /* 落盘失败静默，广播照发 */ }
+    const mw = this.mainWindow;
+    if (mw && !mw.isDestroyed()) {
+      mw.webContents.send('quick-access-changed', this.storage.getQuickAccess());
+    }
+    _modDiag('[QuickAccess] ' + key + '=' + (value === true));
+  }
+
+  /** 面板元素显隐开关（2026-12-07 小M 拍板）：托盘勾选即落盘 + 广播主面板实时生效
+   *  （同 _setQuickAccess 模式：_writeConfig + 立即应用；写失败不影响广播降级值）。 */
+  _setPanelUi(key: 'showStatsBadge' | 'showDateGroups' | 'showTagChips', value: boolean): void {
+    try { this.storage.setPanelUiConfig(key, value); } catch (_) { /* 落盘失败静默，广播照发 */ }
+    const mw = this.mainWindow;
+    if (mw && !mw.isDestroyed()) {
+      mw.webContents.send('panel-ui-changed', this.storage.getPanelUiConfig());
+    }
+    _modDiag('[PanelUi] ' + key + '=' + (value === true));
+  }
+
+  /** 面板元素显隐配置读取（2026-12-07）：_trayTemplate 的 self 取值缝（存储归一在
+   *  storage.getPanelUiConfig；本方法仅为模板与 storage 解耦，便于桩替）。 */
+  _panelUiPrefs(): { showStatsBadge: boolean; showDateGroups: boolean; showTagChips: boolean } {
+    return this.storage.getPanelUiConfig();
+  }
+
   /** 托盘菜单 DevTools 是否实际打开（2026-11-30）：blur 让位的唯一依据。
    *  用 devToolsWebContents 存活判定而非布尔开关 —— 开关只反映勾选态，
    *  DevTools 可被用户直接关窗（devtools-closed 才复位，存在时序差）；
@@ -960,11 +1215,12 @@ window.__clipSenseBarHover = function (on) {
     return !!(dt && !dt.isDestroyed());
   }
 
-  /** 三处调试 DevTools 任一存活（2026-12-01）：勾选后 Detach 的 DevTools 抢焦点，
+  /** 四处调试 DevTools 任一存活（2026-12-01）：勾选后 Detach 的 DevTools 抢焦点，
    *  blur 若照常 hide 会把刚勾选的菜单收起，无法连续勾三个。任一个开着就保持菜单可见。
-   *  同样用 devToolsWebContents 存活判定，不复用不可靠的 capturePage。 */
+   *  覆盖主面板 / 桌宠 / 托盘菜单 / 更新窗口四个窗口（2026-12-02 收尾 F3：注释原写「三处」
+   *  与实现不符，改为「四处」）。同样用 devToolsWebContents 存活判定，不复用不可靠的 capturePage。 */
   _anyDebugDevToolsOpen(): boolean {
-    const wins = [this.mainWindow, this.petStage, this.trayMenuWindow];
+    const wins = [this.mainWindow, this.petStage, this.trayMenuWindow, this.updateWindow];
     for (const w of wins) {
       if (!w || w.isDestroyed()) continue;
       const dt = (w.webContents as unknown as { devToolsWebContents?: { isDestroyed(): boolean } }).devToolsWebContents;
@@ -991,11 +1247,19 @@ window.__clipSenseBarHover = function (on) {
   /** 破坏性动作白名单（2026-11-30）：这些 action 必须带 confirmed=true 才执行。
    *  渲染层首次点击只展开就地确认条，确认按钮再回传令牌；主进程兜底拦截，
    *  避免误点或渲染层绕过确认。含「清空历史」与「退出」（退出会 finalizeClear
-   *  终结撤销窗口，刚清空后误点 = 永久丢失，必须与清空同级保护）。 */
+   *  终结撤销窗口，刚清空后误点 = 永久丢失，必须与清空同级保护）。
+   *  闸门语义（2026-12-02）：此闸防的是意外调用与 UI 漏步，不是安全边界——
+   *  渲染层与主进程同进程可信，被控时本可伪造任意 action；checkbox 开启方向
+   *  自带令牌直传（批次三确认方向契约）属有意设计，不要当漏洞堵。 */
   _trayConfirmActions: Set<string> = new Set();
+  /** 动作元数据表（2026-12-02 批次三 M4）：action id → { label, type }，序列化时与
+   *  _trayActions 同步重建。动作执行失败回滚浮窗勾选态时需要知道「是哪一项」，
+   *  渲染层按 label 定位节点覆写选中态（tray-menu:state-patch / P-2）。 */
+  _trayActionMeta: Record<string, { label: string; type: string }> = {};
   _serializeTrayTemplate(): Record<string, unknown>[] {
     this._trayActions = {};
     this._trayConfirmActions = new Set();
+    this._trayActionMeta = {};
     let seq = 0;
     const serialize = (items: any[]): Record<string, unknown>[] => {
       const out: Record<string, unknown>[] = [];
@@ -1026,13 +1290,26 @@ window.__clipSenseBarHover = function (on) {
         // 调试开关（2026-12-01）：点击后保持托盘菜单打开，便于连续勾选多个 DevTools 项。
         // 渲染层据此跳过 requestClose；主进程 blur 让位由 _anyDebugDevToolsOpen() 兜底。
         if (it && typeof it.label === 'string' && it.label.indexOf('调试模式（') === 0) node.keepOpen = true;
+        // checkbox/radio 点击不关窗（2026-12-02）：对齐原生菜单语义 —— 勾选/单选是状态
+        // 切换而非命令，原生 Menu 由 OS 维护选中态且不收起菜单；此前仅调试项豁免，
+        // 「自动打标签」子菜单 24 个勾选框点任何一个都整窗关闭，无法连续调整。
+        if (it && (it.type === 'checkbox' || it.type === 'radio') && it.closeOnClick !== true) node.keepOpen = true;
+        // 依赖置灰数据透传（2026-12-02 批次三 M2 / P-1）：模板项自带 dependsOn / disabled
+        // （自动打标签子菜单：标签项依赖「总开关」、「AI 语义标签」依赖「AI 智能识别」）。
+        // disabled 双感叹号归一成 boolean；未声明该字段的项不带，渲染层按缺省可点处理。
+        if (it && typeof it.dependsOn === 'string' && it.dependsOn) node.dependsOn = it.dependsOn;
+        if (it && it.disabled !== undefined) node.disabled = !!it.disabled;
         if (it && typeof it.click === 'function') {
           const id = 'act_' + (seq++);
           this._trayActions[id] = it.click;
+          this._trayActionMeta[id] = { label: String(node.label), type: String(node.type) };
           node.action = id;
           // 破坏性动作下发确认配置给浮窗渲染就地二次确认条，
           // 同时登记 action id，主进程只认带 confirmed=true 的回传。
           if (it.label === '清空历史') {
+            // 危险标记（2026-12-02 批次三 M3）：清空历史是菜单里唯一的批量删除入口，
+            // 渲染层据 node.danger 标红；其余项（含带 confirm 的退出/开关）一律不标。
+            node.danger = true;
             node.confirm = {
               title: '清空全部历史？',
               message: '当前所有剪贴板记录都会被删除，清空后 60 秒内可从托盘「撤销清空」恢复，超时不可恢复。',
@@ -1079,8 +1356,27 @@ window.__clipSenseBarHover = function (on) {
       try {
         if (typeof checked === 'boolean') fn({ checked: checked });
         else fn();
-      } catch (_) { /* 单项动作异常不阻断菜单 */ }
+      } catch (err) {
+        // 动作失败回滚（2026-12-02 批次三 M4）：此前异常被静默吞掉，而浮窗已把勾选态
+        // 乐观翻转——开关实际没变、界面却显示已切换（再点一次才「看起来」生效）。现记录
+        // label + 错误，并把该勾选框翻回点击前的状态（tray-menu:state-patch / P-2，
+        // checked 取反 = 翻转前之值）；普通命令项无勾选态可回滚，只记日志。
+        const meta = this._trayActionMeta ? this._trayActionMeta[id] : undefined;
+        console.warn('[TrayMenu] 菜单动作执行失败「' + (meta ? meta.label : String(id)) + '」:', err);
+        if (typeof checked === 'boolean') {
+          this._patchTrayMenuState([{ label: meta ? meta.label : String(id), checked: !checked }]);
+        }
+      }
     }
+  }
+
+  /** 托盘浮窗勾选态纠正（2026-12-02 批次三 P-2）：推送 tray-menu:state-patch，负载
+   *  Array<{ label, checked }>，渲染层按 label 定位节点覆写选中态（动作失败回滚 /
+   *  DevTools 被直接关窗后复位勾选）。浮窗不在或已销毁时静默跳过。 */
+  _patchTrayMenuState(patches: Array<{ label: string; checked: boolean }>): void {
+    const win = this.trayMenuWindow;
+    if (!win || win.isDestroyed() || !Array.isArray(patches) || patches.length === 0) return;
+    try { win.webContents.send('tray-menu:state-patch', patches); } catch (_) { /* 销毁竞态静默 */ }
   }
 
   /** 撤销清空（2026-11-30）：恢复清空前快照，保留清空后新增条目。 */
@@ -1139,6 +1435,9 @@ window.__clipSenseBarHover = function (on) {
       win.on('blur', () => {
         if (win.isDestroyed()) return;
         try { win.setIgnoreMouseEvents(false, { forward: true }); } catch (_) { }
+        // 取色器让位（2026-12-02 批次三 M6）：系统取色器打开期间焦点让给取色器属预期，不收起。
+        // 置于穿透复位之后（残留 ignore=true 会让下次弹窗整体点不动）、hide 之前。
+        if (this._trayMenuHoldBlur) return;
         if (this._anyDebugDevToolsOpen()) return; // 任一调试 DevTools 存活：保持菜单可见
         win.hide();
       });
@@ -1157,10 +1456,12 @@ window.__clipSenseBarHover = function (on) {
       win.on('hide', () => {
         this._stopTrayMenuTopKeep();
         this._trayMenuShowSuppressed = true; // 关窗后封锁在途 measured → show-measured 复活链
+        this._setTrayMenuHoldBlur(false); // 隐藏即复位取色器让位（M6）：陈旧置位不带进下一轮
       });
       win.on('closed', () => {
         this._stopTrayMenuTopKeep();
         this._trayMenuShowSuppressed = true;
+        this._setTrayMenuHoldBlur(false);
         this.trayMenuWindow = null;
       });
       this.trayMenuWindow = win;
@@ -1168,6 +1469,7 @@ window.__clipSenseBarHover = function (on) {
     const win = this.trayMenuWindow!;
     // 用户显式请求弹出：解锁显示通道（hide 时置位，防止上一轮在途测量把窗复活）
     this._trayMenuShowSuppressed = false;
+    this._setTrayMenuHoldBlur(false); // 显式重开复位取色器让位（M6）：新一轮会话从「失焦即收」起步
     const payload = {
       items: this._serializeTrayTemplate(),
       pinned: this._getPinnedOpacity() ?? 0.6,
@@ -1206,6 +1508,39 @@ window.__clipSenseBarHover = function (on) {
     if (this._trayMenuTopKeepId !== null) {
       clearInterval(this._trayMenuTopKeepId);
       this._trayMenuTopKeepId = null;
+    }
+  }
+
+  /** 取色器 blur 让位的置位/清位唯一入口（2026-12-02 批次三 M6）：
+   *  置 true 时起 120s 兜底定时器——渲染层的释放消息（hold-blur=false）若丢失
+   *  （取色器崩溃 / 渲染层重载），到点自动清位，不让菜单停留在「失焦也不收起」；
+   *  置 false 时清定时器。非布尔 true 一律按 false 处理。 */
+  _setTrayMenuHoldBlur(on: boolean): void {
+    if (this._trayMenuHoldBlurTimer) { clearTimeout(this._trayMenuHoldBlurTimer); this._trayMenuHoldBlurTimer = null; }
+    this._trayMenuHoldBlur = on === true;
+    if (!this._trayMenuHoldBlur) return;
+    this._trayMenuHoldBlurTimer = setTimeout(() => {
+      this._trayMenuHoldBlurTimer = null;
+      this._trayMenuHoldBlur = false;
+      _modDiag('[TrayMenu] hold-blur 120s 兜底超时，自动释放（下一次 blur 恢复收起）');
+    }, 120000);
+  }
+
+  /** 贴边条 z-order 保活（2026-12-01）：触发条可见期每 120ms moveTop 一次，
+   *  防同置顶带内被其他程序/本应用窗口抢到前面。moveTop 不改几何、不改焦点，
+   *  零闪烁；hide/closed/before-quit 停表。 */
+  _startTriggerTopKeep(): void {
+    this._stopTriggerTopKeep();
+    this._triggerTopKeepId = setInterval(() => {
+      const w = this.triggerWindow;
+      if (!w || w.isDestroyed() || !w.isVisible()) { this._stopTriggerTopKeep(); return; }
+      try { w.moveTop(); } catch (_) { /* 销毁竞态静默 */ }
+    }, 120);
+  }
+  _stopTriggerTopKeep(): void {
+    if (this._triggerTopKeepId !== null) {
+      clearInterval(this._triggerTopKeepId);
+      this._triggerTopKeepId = null;
     }
   }
 
@@ -1259,7 +1594,7 @@ window.__clipSenseBarHover = function (on) {
 
   /** 渲染层实测内容尺寸后回传（2026-11-16）。2026-11-30 切层闪烁根治：
    *  透明无边框窗在「可见态」调 setBounds 会触发 DWM 表面重分配 —— 整窗闪一下。
-   *  这是同项目边缘触发条已验证的结论（见 initTrigger 固定 24px 注释）：物理窗口
+   *  这是同项目边缘触发条已验证的结论（见 initTrigger 固定 30px 注释）：物理窗口
    *  尺寸一次定死、动画全程零 resize。故本方法改为：
    *   - 隐藏态（首次弹出握手）：窗口物理尺寸一次定死为「最大层高度」——取 660
    *     （二级双选择器内容 ~640 + 内边距）或所在显示器工作区可用高，取较小值；
@@ -1455,13 +1790,23 @@ window.__clipSenseBarHover = function (on) {
       // 「启动优先展示主面板」压掉，且 defer 判定读到已 hide 面板恒不生效。
       if (!this._petStageCreatedOnce) {
         // 启动首次进入 pet 模式：优先展示主面板（小M 需求），桌宠延迟登场——
-        // 面板收起（setOnHidden）时经补口首次创建舞台
-        ed.notifyExternalHide(); // 状态对账（面板将走 forceShow 正常显示周期）
-        ed.forceShow();
-        // 显示兜底由 EdgeDetector 的 prepare 硬超时承担（2026-11-22）：此处曾加同步
-        // showInactive 兜底，实测无效——页面未就绪时显示的是 prepare 透明态/空白窗，
-        // 且绕过 _beginShowTransition 会错置 _petAwaitPanelEnter，已移除。
-        console.log('[Pet] 启动首次 → 优先主面板，桌宠延迟登场（收起后创建）');
+        // 面板收起（setOnHidden）时经补口首次创建舞台。
+        // 2026-12-01 闪烁修复：若面板此刻已在场（尤其「固定窗口」态），绝不重跑
+        // forceShow 弹出链——prepare 会把已显示的内容变透明再淡入，叠加可见透明窗
+        // setBounds 的 DWM 表面重分配，肉眼就是「切桌宠闪一下」。原位保持即可，
+        // 桌宠仍由 setOnHidden 延迟登场。
+        const panelVisible = !!(this.mainWindow && !this.mainWindow.isDestroyed() && this.mainWindow.isVisible());
+        if (panelVisible) {
+          ed.markVisibleWithoutShow(); // 零窗口操作的状态对账（作废在途链，保持可见标记）
+          console.log('[Pet] 面板已在场 → 原位保持，桌宠待面板收起后登场（不重播动画）');
+        } else {
+          ed.notifyExternalHide(); // 状态对账（面板将走 forceShow 正常显示周期）
+          ed.forceShow();
+          // 显示兜底由 EdgeDetector 的 prepare 硬超时承担（2026-11-22）：此处曾加同步
+          // showInactive 兜底，实测无效——页面未就绪时显示的是 prepare 透明态/空白窗，
+          // 且绕过 _beginShowTransition 会错置 _petAwaitPanelEnter，已移除。
+          console.log('[Pet] 启动首次 → 优先主面板，桌宠延迟登场（收起后创建）');
+        }
         return;
       }
       // 运行期切换到 pet：收面板 + 收贴边条，桌宠立即接管（原语义保留）
@@ -1607,6 +1952,23 @@ window.__clipSenseBarHover = function (on) {
       }, 3000);
       this._positionAndShowPet();
     });
+    // DevTools 被直接关窗（2026-12-02 批次三 M5，写法对齐托盘菜单窗）：桌宠舞台补 devtools-closed
+    // 复位——此前只有托盘菜单窗与更新窗口监听，桌宠 DevTools 被直接关掉后 _petDebugMode 不复位，
+    // 托盘仍显示勾选，要点两次才重开。舞台随形象切换/隐藏模式切换重建，故监听挂在每次创建处。
+    // 延后一拍判定：舞台销毁会连带关掉它的 DevTools，同步瞬间窗口可能尚未标记销毁——
+    // 已销毁或已被新舞台替换的不算「用户直接关」，否则切形象时调试开关被误复位、新舞台不再自动弹。
+    // 复位 + 落盘 + 日志，不隐藏任何窗口；托盘浮窗若开着，同步纠正勾选态（P-2）。
+    win.webContents.on('devtools-closed', () => {
+      setImmediate(() => {
+        if (win.isDestroyed() || this.petStage !== win) return;
+        if (this._petDebugMode) {
+          this._petDebugMode = false;
+          try { this.storage._writeConfig({ petDebugMode: false }); } catch (_) { }
+          _modDiag('[PetStage] DevTools closed directly; debug toggle reset');
+          this._patchTrayMenuState([{ label: TRAY_DEBUG_LABEL_PET, checked: false }]);
+        }
+      });
+    });
   }
 
   /** 定位（持久化位 → clamp；首次用右下默认位）+ 等待 paint-ready（确认链异常 1200ms 兑底直显） */
@@ -1640,6 +2002,19 @@ window.__clipSenseBarHover = function (on) {
     if (this._petShowFallback) { clearTimeout(this._petShowFallback); this._petShowFallback = null; }
     const win = this.petStage;
     if (!win || win.isDestroyed()) return;
+    // 2026-12-02 桌宠/主面板同屏修复（偶发竞态，统一汇聚点守卫）：
+    // 桌宠显示有多条异步路径（pet-paint-ready / 1200ms 兑底 / 50ms 显隐自愈），
+    // 而互斥原先只靠 setOnShown 单次 hide 桌宠——一旦面板在舞台创建后才唤起，
+    // 迟到的 paint-ready 或自愈轮询会把已隐藏的桌宠重新 show 出来 → 两者同屏。
+    // 所有路径都汇聚到此函数，故在此以「主面板真实可见性」为权威统一拦截：
+    // 面板在场则确保桌宠隐藏并直接返回，不播显示动画/置顶自愈。
+    // 注：setOnHidden 触发本函数时 mainWindow.hide() 已执行（edge-detector.ts:949），
+    // 守卫不会误拦正常的「面板收起→桌宠登场」链路。
+    if (this.mainWindow && !this.mainWindow.isDestroyed() && this.mainWindow.isVisible()) {
+      if (win.isVisible()) win.hide();
+      _modDiag('[Pet] _showPetWindow 守卫：面板可见，跳过桌宠显示（防同屏）');
+      return;
+    }
     // [ALPHA-PROBE-MAIN 2026-11-18] 白底修复取证（验收后移除）：窗口 show 后 8s 抓
     // petStage 合成画面落盘——capturePage 走窗口合成路径，与渲染层 canvas 探针（2D
     // 解码路径）对照，可区分「解码丢 alpha」vs「合成丢 alpha」。fire-once。
@@ -2187,74 +2562,62 @@ window.__clipSenseBarHover = function (on) {
   }
 
   /**
-   * 托盘「检查更新」入口（2026-11-30 修复）：只检查 + 下载，绝不静默安装/重启。
-   * 原实现检查到新版本就直接 installUpdate() + app.quit()，用户以为只是「检查」
-   * 结果程序被替换重启，且 before-quit 会 finalizeClear() 终结撤销窗口。
-   * 现改为下载完成后弹模态确认，用户明确点「安装并重启」才执行安装。
-   * 失败路径全部结构化捕获，不允许未处理 rejection。
+   * 检查更新独立窗口（2026-12-01）：托盘「检查更新」改为开窗，视觉对齐「关于」卡片，
+   * 下载时实时显示进度条（原气泡通知无进度、下载静默）。
+   * 懒创建单例；无边框 + 居中 + 可关闭（失焦不隐藏：下载中切走仍需看到进度）；
+   * 数据走现有 update-check/download/install IPC，进度由 event.sender 精确推到本窗。
+   * 保留「绝不静默安装」语义：安装必须窗口内点「安装并重启」+ 二次确认。
    */
-  async _checkUpdateFromTray() {
-    const notify = (msg: string): void => {
-      try {
-        if (this.tray && !this.tray.isDestroyed()) {
-          // BUG1（2026-09-20 实机）+ 二次反馈修复：① 不传 icon → Windows 取托盘
-          // 16×16 小图放大 → 模糊；② iconType:'info' → 系统信息图标覆盖自定义
-          // icon（custom 才消费 icon 参数）。两项都对齐：高清 logo + iconType:'custom'。
-          this.tray.displayBalloon({
-            title: 'ClipSense',
-            content: msg,
-            icon: path.join(__dirname, '../renderer/app-icon.png'),
-            iconType: 'custom',
-          });
+  _showUpdateWindow(): void {
+    if (!this.updateWindow || this.updateWindow.isDestroyed()) {
+      const win = new BrowserWindow({
+        // 2026-12-02 二轮收紧（demo CDP 实测确认）：420×500 → 360×420 → 320×360。
+        // 锚点：探针实测去掉 .foot 的 margin-top:auto 后，常态内容底 315.5px、
+        // 下载态 330.6px，320×360 留 29~44px 余量；ready 含撤销警告内容底 375px，
+        // 由渲染层发 update:resize 请主进程临时 setBounds 增高到 392px 容纳。
+        width: 320,
+        height: 360,
+        frame: false,
+        transparent: false,
+        resizable: false,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false,
+        skipTaskbar: false,
+        center: true,
+        show: false,
+        backgroundColor: '#f5f6fa',
+        webPreferences: {
+          nodeIntegration: true,
+          contextIsolation: false,
+          sandbox: false,
+        },
+      }) as unknown as MenuWindowWindow;
+      win.loadFile(path.join(__dirname, '../renderer/update-window.html'));
+      // 更新窗口 DevTools 自动弹（2026-12-02）：懒创建，首次加载完成后若
+      // config.updateWindowDebugMode=true 且 start:dev 则打开，与其他三处调试开关同口径。
+      win.webContents.on('did-finish-load', () => {
+        if (!this._debugAllowed() || !this._updateWindowDebugMode) return;
+        if (win.isDestroyed()) return;
+        try { win.webContents.openDevTools({ mode: 'detach' }); _modDiag('[UpdateWindow] DevTools opened (config)'); } catch (_) { }
+      });
+      // DevTools 被直接关窗（非经托盘开关）：复位开关，避免下次开窗又自动弹。
+      win.webContents.on('devtools-closed', () => {
+        if (this._updateWindowDebugMode) {
+          this._updateWindowDebugMode = false;
+          try { this.storage._writeConfig({ updateWindowDebugMode: false }); } catch (_) { }
+          _modDiag('[UpdateWindow] DevTools closed directly; debug toggle reset');
         }
-      } catch (err) { /* 通知失败不影响主流程 */ }
-      console.log(`[Spike][Updater] ${msg}`);
-    };
-
-    notify('正在检查更新…');
-    try {
-      const r = await updater.checkForUpdate();
-      if (!r.ok) { notify(`检查失败：${r.error}`); return; }
-      if (!r.hasUpdate) {
-        notify(r.reason === 'no-installer-asset'
-          ? `发现新版本 v${r.latestVersion}，但安装包尚未发布`
-          : `已是最新版本 v${r.currentVersion}`);
-        return;
-      }
-      notify(`发现新版本 v${r.latestVersion}，开始下载…`);
-      // hasUpdate 分支契约保证 downloadUrl 存在（pickInstallerAsset 命中）
-      const dl = await updater.downloadUpdate(r.downloadUrl!);
-      if (!dl.ok) { notify(`下载失败：${dl.error}`); return; }
-      // 下载完成不直接安装：模态确认，明确告知会退出并终结撤销窗口。
-      // 模态框由主进程弹，不受透明托盘浮窗的原生弹窗失效问题影响。
-      let installNow = false;
-      try {
-        const undoWarning = this.monitor && this.monitor.canUndoClear()
-          ? '\n\n注意：当前有 60 秒撤销窗口内的历史，安装会永久删除这些待恢复记录。'
-          : '';
-        const answer = await dialog.showMessageBox({
-          type: 'info',
-          title: '更新已下载',
-          message: `v${r.latestVersion} 已下载完成，是否现在安装？`,
-          detail: '安装将关闭 ClipSense，并由安装程序替换为新版本后自动重启。' + undoWarning,
-          buttons: ['安装并重启', '稍后再说'],
-          defaultId: 1, // 默认「稍后再说」，避免误点直接安装
-          cancelId: 1,
-          noLink: true,
-        });
-        installNow = answer && answer.response === 0;
-      } catch (err) {
-        notify(`无法弹出安装确认：${(err as Error).message}`);
-        return;
-      }
-      if (!installNow) { notify(`v${r.latestVersion} 已下载，可在设置中稍后安装`); return; }
-      notify(`正在静默安装 v${r.latestVersion}…完成后将自动重启`);
-      // dl.ok 已短路检查；filePath 在 ok 分支恒存在（DownloadResult 契约）
-      const inst = updater.installUpdate(dl.filePath!);
-      if (!inst.ok) notify(`安装失败：${inst.error}`);
-    } catch (err) {
-      notify(`检查更新失败：${(err as Error).message}`);
+      });
+      win.on('closed', () => { this.updateWindow = null; });
+      this.updateWindow = win;
     }
+    const win = this.updateWindow!;
+    // 主题色：开窗时注入（_applyThemeToWindows 只覆盖创建时已存在的窗口，懒创建需补）
+    this._hookThemeInjection(win);
+    win.center();
+    win.show();
+    win.focus();
   }
 
   /**
@@ -2308,7 +2671,10 @@ window.__clipSenseBarHover = function (on) {
   _setPassthroughOpacity(v: number | null): void {
     try { this.storage._writeConfig({ passthroughOpacity: v }); } catch (_) { /* 持久化失败不阻断 */ }
     if (this.edgeDetector) this.edgeDetector.setPassthroughOpacity(v);
-    this.initTray(); // 重建单选态（幂等守卫已内置）
+    // 不再 initTray()（2026-12-02 批次三 M7）：托盘模板（_trayTemplate 及各 _build*Submenu）
+    // 没有任何项依赖本值——滑块是渲染层节点，数值走 tray-menu:init 负载单独下发，无需重建
+    // 托盘图标来「刷新单选态」。此前每次调用都销毁重建托盘，而滑块每个 input 事件都会调到
+    // 这里，拖一次重建几十次（无意义的托盘图标闪烁/泄漏风险）。
   }
 
   /** 固定档透明度（2026-11-16 滑块窗）：读 config，null=默认 60% */
@@ -2323,6 +2689,18 @@ window.__clipSenseBarHover = function (on) {
   _setPinnedOpacity(v: number | null): void {
     try { this.storage._writeConfig({ pinnedOpacity: v }); } catch (_) { /* 持久化失败不阻断 */ }
     if (this.edgeDetector) this.edgeDetector.setPinnedOpacity(v);
+  }
+
+  /** 固定窗口状态（2026-12-02 小M）：读 config.windowPinned，未设置/读失败=false（老用户体验不变） */
+  _getWindowPinned(): boolean {
+    try { return this.storage._readConfig().windowPinned === true; } catch (_) { return false; }
+  }
+
+  /** 固定窗口状态写入（2026-12-02 小M）：false 也落盘——取消固定同样要记忆，
+   *  否则重启会回退为上次固定态；托盘 checkbox 与渲染层 IPC 同走此处。 */
+  _setWindowPinned(pinned: boolean): void {
+    try { this.storage._writeConfig({ windowPinned: !!pinned }); } catch (_) { /* 持久化失败不阻断 */ }
+    if (this.edgeDetector) this.edgeDetector.setPinned(!!pinned);
   }
 
   // ========== 用户自定义主题色（2026-11-19） ==========
@@ -2471,11 +2849,57 @@ window.__clipSenseBarHover = function (on) {
   }
 
   /**
-   * 构建「自动打标签」子菜单（总开关 + 分隔线 + 12 标签三组独立开关，v2 2026-09-10）
+   * 组装传给语义引擎的标签开关（2026-12-02 托盘优化）：自动打标签总开关/单项 +
+   * 独立「AI 语义标签」开关合并成同一份 options，引擎只用它过滤语义标签产出。
+   */
+  _semanticTagOptions() {
+    return {
+      ...this.storage.getTagSettings(),
+      semanticTagsEnabled: this.storage.getSemanticTagsEnabled(),
+    };
+  }
+
+  /**
+   * AI 智能识别总开关（2026-12-02 托盘优化，已从平级移入「自动打标签」子菜单）：
+   * 控制引擎启停 + Todo 打分 + 语义标签。关闭时 clearSemanticResults 清全部语义
+   * 结果，重开后新入库条目重新分析（存量不回溯，避免全量重推理）。
+   */
+  _applySemanticEnabled(enabled: boolean): void {
+    const next = !!enabled;
+    this.storage.setSemanticEnabled(next);
+    semanticEngine.setEnabled(next);
+    if (!next) this.monitor.clearSemanticResults();
+    this.pushHistory();
+    console.log(`[Semantic] AI 智能识别已${next ? '开启' : '关闭'}`);
+  }
+
+  /**
+   * AI 语义标签开关（2026-12-02 托盘优化）：只控语义标签产出，引擎照跑、
+   * Todo 打分保留。关闭时仅清 semantic 来源标签（clearSemanticTags），
+   * 不动 semanticScore；重开后新条目重新产出语义标签。
+   */
+  _applySemanticTagsEnabled(enabled: boolean): void {
+    const next = !!enabled;
+    this.storage.setSemanticTagsEnabled(next);
+    semanticEngine.setTagOptions(this._semanticTagOptions());
+    if (!next) this.monitor.clearSemanticTags();
+    this.pushHistory();
+    console.log(`[Semantic] AI 语义标签已${next ? '开启' : '关闭'}`);
+  }
+
+  /**
+   * 构建「自动打标签」子菜单（2026-12-02 优化版）
    *
-   * 分组：基础（链接/邮箱/验证码）｜开发（命令行/堆栈日志/配置/IP 地址/哈希指纹/文件路径）｜安全（敏感信息/漏洞编号）。
-   * 语义 = AND(总开关, 单项)；不做动态置灰（避免整菜单重建复杂度）。
-   * 关闭语义：仅影响「展示与继续打标」，已打数据保留，重开即恢复。
+   * 结构：[AI 智能识别] [AI 语义标签] ── [总开关] ── 语义组(含 AI 推断标注) ── 五组规则标签。
+   * 三层开关职责：
+   *   - AI 智能识别 = 引擎总闸（Todo 打分 + 语义标签），关则清全部语义结果；
+   *   - AI 语义标签 = 只控语义标签产出，引擎照跑、Todo 打分保留；
+   *   - 总开关/单项 = 规则 + 语义标签共用的传统打标开关。
+   * meeting/todo 按来源单独成组并标注「（含 AI 推断）」，让用户看懂哪些标签
+   * 有语义成分。主进程不做动态置灰/菜单重建，只随项下发 dependsOn / disabled
+   * 依赖数据（2026-12-02 批次三 M2），由渲染层置灰并按 dependsOn 联动恢复。
+   * 三个开关关闭前附 confirm 配置（2026-12-02 批次三 M1）：关闭会立即清历史数据里的
+   * 语义标签 / Todo 打分且不可恢复，文案范围严格对齐各自 apply 的实际清除范围。
    * 文案沿托盘既有惯例硬编码中文（托盘当前无 i18n，既有债务，不在本期扩散）。
    */
   _buildTagSettingsSubmenu() {
@@ -2483,16 +2907,72 @@ window.__clipSenseBarHover = function (on) {
     const apply = (next: IndexTagSettings): void => {
       this.storage.setTagSettings(next);
       this.monitor.setTagOptions(next);
+      semanticEngine.setTagOptions(this._semanticTagOptions()); // 合并 AI 语义标签开关
+      // 语义标签回退（2026-12-02 P0；同日解耦）：总开关关闭清全部 semantic 标签，
+      // 单项关闭只清该标签；rule 来源与无 meta 旧数据保留。semanticScore 不动。
+      const disabled = Object.keys(next.tags || {}).filter((id) => (next.tags as Record<string, boolean>)[id] === false);
+      if (next.enabled === false) this.monitor.clearSemanticTags();
+      else if (disabled.length > 0) this.monitor.clearSemanticTags(disabled);
       this.pushHistory();
       if (this.mainWindow && !this.mainWindow.isDestroyed()) {
         this.mainWindow.webContents.send('tag-settings-updated', next);
       }
     };
+    // 开关状态快照一次（2026-12-02 批次三 M1/M2）：confirm 已无条件附带（2026-12-02 收尾 F1，
+    // 开/关方向裁剪下沉渲染层按新选中态执行），快照供 dependsOn/disabled 与勾选态使用。
+    const semanticOn = this.storage.getSemanticEnabled();
+    const semanticTagsOn = this.storage.getSemanticTagsEnabled();
+    const masterOn = s.enabled !== false;
     const items: Array<Record<string, unknown>> = [
+      {
+        label: 'AI 智能识别',
+        type: 'checkbox',
+        checked: semanticOn,
+        // 关闭前确认（2026-12-02 批次三 M1）：关闭会立即清除全部历史的语义标签 + Todo 打分
+        // （_applySemanticEnabled → clearSemanticResults），重开不恢复、只对新复制内容生效，
+        // 此前无任何确认、误点即丢。无条件附 confirm（2026-12-02 收尾 F1）：菜单点完不关窗，
+        // 同一次打开内关→开→关时第二次（关闭）点击会落在打开时快照的无 confirm 节点上，
+        // 语义标签被无确认清除；方向裁剪改由渲染层按新选中态执行（开启方向不弹确认）。
+        confirm: {
+          title: '关闭 AI 智能识别？',
+          message: '会立即清除全部历史记录的 AI 语义标签和 Todo 打分（规则标签保留），重新开启不会恢复，只对新复制的内容生效。',
+          okText: '确认关闭',
+          cancelText: '取消',
+        },
+        click: (menuItem: { checked: boolean }) => this._applySemanticEnabled(menuItem.checked),
+      },
+      {
+        label: 'AI 语义标签',
+        type: 'checkbox',
+        checked: semanticTagsOn,
+        // 关闭前确认（2026-12-02 批次三 M1）：只清全部历史的 AI 语义标签（clearSemanticTags
+        // 不带 ids），Todo 打分保留，重开不恢复——范围比「AI 智能识别」窄，文案不得混用。
+        // 无条件附带（2026-12-02 收尾 F1），同「AI 智能识别」。
+        confirm: {
+          title: '关闭 AI 语义标签？',
+          message: '会立即清除全部历史记录的 AI 语义标签（Todo 打分保留），重新开启不会恢复，只对新复制的内容生效。',
+          okText: '确认关闭',
+          cancelText: '取消',
+        },
+        // 依赖置灰（M2）：引擎总闸（AI 智能识别）关着时本项点了也不产出。
+        dependsOn: 'AI 智能识别',
+        disabled: !semanticOn,
+        click: (menuItem: { checked: boolean }) => this._applySemanticTagsEnabled(menuItem.checked),
+      },
+      { type: 'separator' },
       {
         label: '总开关',
         type: 'checkbox',
-        checked: s.enabled !== false,
+        checked: masterOn,
+        // 关闭前确认（2026-12-02 批次三 M1）：apply(enabled:false) 清全部历史的 semantic 来源
+        // 标签；各标签的勾选设置（tags）原样保留，重开不恢复。无条件附带（2026-12-02 收尾 F1），
+        // 同「AI 智能识别」。
+        confirm: {
+          title: '关闭自动打标签总开关？',
+          message: '会立即清除全部历史记录的 AI 语义标签，各标签的勾选设置保留，重新开启不会恢复。',
+          okText: '确认关闭',
+          cancelText: '取消',
+        },
         click: (menuItem: { checked: boolean }) => {
           const cur = this.storage.getTagSettings();
           apply({ ...cur, enabled: menuItem.checked });
@@ -2505,6 +2985,10 @@ window.__clipSenseBarHover = function (on) {
     // ⚠️ 维护提示：新增标签类型时必须同步本清单 + tag-utils.js 的 TAG_PRIORITY
     //   + normalizeEnabled 开关 + i18n 的 tagXxx key（四处，缺一处即托盘/筛选/UI 失联）。
     const tagGroups = [
+      [ // 语义可产出（2026-12-02 按来源分组：meeting/todo 单独成组 + 标注 AI 推断）
+        { id: 'meeting', label: '会议日程（含 AI 推断）' },
+        { id: 'todo', label: '待办（含 AI 推断）' },
+      ],
       [ // 基础（v1 通用类；代码片段为 v1 粗桶，随 v1 标签留在本组）
         { id: 'link', label: '链接' },
         { id: 'email', label: '邮箱' },
@@ -2514,8 +2998,6 @@ window.__clipSenseBarHover = function (on) {
       [ // 生活通用（v1.0.7 新增，PRD §2.1）
         { id: 'tracking', label: '快递单号' },
         { id: 'phone', label: '手机号' },
-        { id: 'meeting', label: '会议日程' },
-        { id: 'todo', label: '待办' },
         { id: 'address', label: '地址' },
       ],
       [ // 开发（结构类，v2 新增除 path 外含 cmd/stack/config/ip/hash）
@@ -2545,6 +3027,12 @@ window.__clipSenseBarHover = function (on) {
           label: def.label,
           type: 'checkbox',
           checked: !s.tags || s.tags[def.id] !== false,
+          // 依赖置灰（2026-12-02 批次三 M2）：总开关关着时各标签项点了也不生效（规则 +
+          // 语义标签共用的传统打标开关被总闸压住），此前无依赖信息、照常可点，用户以为
+          // 设置坏了。下发 dependsOn/disabled 交渲染层置灰；总开关重新勾选后由渲染层按
+          // dependsOn 联动恢复可点，主进程不重建菜单。
+          dependsOn: '总开关',
+          disabled: !masterOn,
           click: (menuItem: { checked: boolean }) => {
             const cur = this.storage.getTagSettings();
             apply({ ...cur, tags: { ...cur.tags, [def.id]: menuItem.checked } });
@@ -2563,6 +3051,13 @@ window.__clipSenseBarHover = function (on) {
             label: `${r.name}${r.enabled ? '' : '（已关）'}`,
             type: 'checkbox',
             checked: r.enabled,
+            // 依赖置灰（2026-12-02 收尾 F2）：自定义规则打标同样受总开关门控 ——
+            // tag-utils.ts computeTags 第⑨段 `if (masterOn && Array.isArray(options.customRules))`
+            // （clipboard-monitor.ts 打标路径把总开关后的 settings 与 customRules 一并传入），
+            // 总开关关着时规则项点了也不产出。与 22 个内置标签项同口径补 dependsOn / disabled，
+            // 初始 disabled 按当前总开关状态；重开总开关后由渲染层按 dependsOn 联动恢复。
+            dependsOn: '总开关',
+            disabled: !masterOn,
             click: (menuItem: { checked: boolean }) => {
               const cur = this.storage.getCustomRules();
               const next = cur.map(x => x.id === r.id ? { ...x, enabled: menuItem.checked } : x);
@@ -2574,6 +3069,9 @@ window.__clipSenseBarHover = function (on) {
           })),
           { label: '打开管理面板', click: () => {
             if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+              // 同 _showAboutDialog 的 BUG1（2026-10-11）：托盘触发时面板可能贴边收起/隐藏，
+              // 只发 IPC 会把管理面板开进看不见的窗口（用户感知为「点了没反应」）——先唤出主界面。
+              if (this.edgeDetector) this.edgeDetector.forceShow();
               this.mainWindow.webContents.send('tag-rules-manager:open');
             }
           } },
@@ -2583,16 +3081,33 @@ window.__clipSenseBarHover = function (on) {
     return items;
   }
 
+  /**
+   * 统一唤出主面板（2026-12-11 关窗恢复修复）。
+   * second-instance / activate / 托盘等外部入口此前直接 mainWindow.show()：
+   * 窗口已销毁时会抛 "Object has been destroyed"，且绕过 EdgeDetector 的
+   * 位置夹紧、透明度与状态同步。统一改走 forceShow，销毁态由内部早退兜底。
+   */
+  _summonMainPanel(focusOnShow = false): void {
+    if (this.edgeDetector) {
+      this.edgeDetector.forceShow(null, focusOnShow);
+      return;
+    }
+    const mw = this.mainWindow;
+    if (!mw || mw.isDestroyed()) return;
+    mw.showInactive(); // 兜底路径同样不夺焦（对齐 _beginShowTransition）
+  }
+
   toggleWindow() {
     if (this.edgeDetector) {
       this.edgeDetector.toggle();
       return;
     }
-    if (!this.mainWindow) return;
-    if (this.mainWindow.isVisible()) {
-      this.mainWindow.hide();
+    const mw = this.mainWindow;
+    if (!mw || mw.isDestroyed()) return;
+    if (mw.isVisible()) {
+      mw.hide();
     } else {
-      this.mainWindow.show();
+      mw.showInactive();
     }
   }
 
@@ -2785,6 +3300,14 @@ window.__clipSenseBarHover = function (on) {
       this.monitor.setItemTodo(id, todo as { title: string; dueText: string; dueLabel: string; priority: 'low' | 'medium' | 'high'; tags: string[]; completed: boolean; createdAt: number; sourceLine?: number }));
     ipcMain.handle('remove-item-todo', (event, id: string) => this.monitor.removeItemTodo(id));
     ipcMain.handle('toggle-todo-complete', (event, id: string) => this.monitor.toggleTodoComplete(id));
+
+    // 待办手动新建 + 提醒窗动作回传（2026-12-07 REQ-待办手动添加与到期提醒）
+    // todo:create 只收纯数据（白名单归一化见 _createTodo），零路径、零出网
+    ipcMain.handle('todo:create', (_e, todo: unknown) => this._createTodo(todo));
+    // todo-notify:action 只认提醒窗自己的页面（评审 R-21：句柄比对 event.sender 与窗口的 webContents）
+    ipcMain.on('todo-notify:action', (event, payload: unknown) => {
+      if (this._todoNotify?.isSender(event.sender)) this._todoNotify.handleAction(payload);
+    });
 
     // ==================== 图片放大与文件预览（2026-11-30，方案 §4） ====================
     // 安全模型（红线 2）：两个 handler 均只收条目 id（对齐 copy-item id-only 模式），
@@ -2981,41 +3504,49 @@ window.__clipSenseBarHover = function (on) {
         }
       }
 
-      // 取目标句柄（16:34 根因修复）：双击瞬间重新抓前台；fgNow 被自身/瞬态过滤时
-      // 回退 tracked（焦点模型回切后 tracked 由 focus-search 抢焦前 refresh 保持新鲜，
-      // 2026-09-11 双击粘贴回归修复）。
-      // fgNow=0 是窗口切换真空态（合法瞬态），用 captureForegroundRetry 忙等重试。
+      // 取目标句柄（2026-12-01 四修：回滚「Z 序优先」回归）：
+      // 正确优先级 fgNow（双击瞬间真实前台）> tracked（面板显示前抓的用户窗口）
+      // > Z 序下探（最后兜底）。
+      // 三修把 Z 序下探提到 tracked 之前是错的：面板置顶 + 调试态 DevTools 常驻时，
+      // 「面板正下方第一个窗口」可能是 DevTools/终端宿主而非用户正在输入的目标。
+      // 实机日志：tracked=657804(WorkBuddy) 正确，却因 fgNow=0 选了 zBelow=133562
+      // → Ctrl+V 真发到 133562 → 用户看到「粘不到 WorkBuddy」。
+      // Ditto/CopyQ 模型的核心是「唤出面板前的那个窗口」，即 tracked；Z 序下探只在
+      // tracked 也为 0（唤出时前台是桌面/任务栏）时才作为兜底。
       const fgNow = this.pasteBridge ? this.pasteBridge.captureForegroundRetry() : 0;
       const trackedHwnd = this.focusTracker ? this.focusTracker.getHwnd() : 0;
-      // 双 0 兑底（2026-11-11 守护用例锁定）：唤出时前台=桌面/任务栏且 tracked 过期/为 0
-      // → Z 序下探面板正下方压着的顶层窗口（Ditto 同款），命中回写 tracked 供同显示周期复用
       let restoreHwnd = fgNow > 0 ? fgNow : trackedHwnd;
-      // 死句柄校验（2026-11-26 双击失灵修复）：tracked 记录的目标应用关闭/重建后
-      // 句柄失效，旧版直接送 pasteTo → target-window-closed 且不再尝试回退，
-      // 双击表现为「一直失灵直到重新唤出面板」。失效即清空，交给下方 Z 序下探。
+      // 死句柄校验（2026-11-26 双击失灵修复）：目标应用关闭/重建后句柄失效，
+      // 旧版直接送 pasteTo → target-window-closed 且不再回退。失效即清空。
       if (restoreHwnd && this.pasteBridge && !this.pasteBridge.isAlive(restoreHwnd)) {
-        console.log(`[Spike] paste target dead(hwnd=${restoreHwnd}) → z-fallback`);
-        _modDiag(`[Paste] target dead hwnd=${restoreHwnd} → z-fallback`);
+        console.log(`[Spike] paste target dead(hwnd=${restoreHwnd}) → z-fallback retry`);
+        _modDiag(`[Paste] target dead hwnd=${restoreHwnd} → z-fallback retry`);
         if (this.focusTracker) this.focusTracker.clear();
         restoreHwnd = 0;
       }
+      // Z 序下探兜底（2026-12-01 四修）：仅当 fgNow / tracked 都失效（=0 或死句柄）
+      // 才抓「面板正下方窗口」。三修错误地在 fgNow=0 时无条件下探并压过 tracked，
+      // 导致粘到 DevTools/终端宿主。现在它是最后一道兜底，不再覆盖有效 tracked。
       if (!restoreHwnd && this.mainWindow && !this.mainWindow.isDestroyed() && this.pasteBridge) {
         try {
           const hb = this.mainWindow.getNativeWindowHandle();
-          const panelHwnd = Number(hb.readBigUInt64LE(0));
-          const below = this.pasteBridge.captureBelow(panelHwnd);
+          const below = this.pasteBridge.captureBelow(Number(hb.readBigUInt64LE(0)));
           if (below > 0) {
             restoreHwnd = below;
             if (this.focusTracker) {
               this.focusTracker._targetHwnd = below;
               this.focusTracker._trackedAt = Date.now();
             }
-            console.log(`[Spike] paste target z-fallback: below=${below}`);
+            _modDiag(`[Paste] target z-fallback below=${below}（fgNow/tracked 均失效）`);
           }
         } catch { /* 下探失败维持 0 */ }
       }
       // 无目标短路（不白跑注入）
-      if (!restoreHwnd) return { ok: false, error: 'no-target' };
+      if (!restoreHwnd) {
+        // 2026-12-01：此前静默返回，实机双击失效时日志里毫无痕迹，只能靠猜。
+        _modDiag('[Paste] no-target fgNow=' + fgNow + ' tracked=' + trackedHwnd + ' zBelow=0');
+        return { ok: false, error: 'no-target' };
+      }
       console.log(`[Spike] paste target: fgNow=${fgNow} tracked=${trackedHwnd} -> use=${restoreHwnd}`);
       _modDiag(`[Paste] target fgNow=${fgNow} tracked=${trackedHwnd} use=${restoreHwnd}`);
 
@@ -3032,7 +3563,7 @@ window.__clipSenseBarHover = function (on) {
 
       // ② 双击不收面板（用户决策 2026-09-02）：保留面板支持连续操作；
       // 句柄生命周期跟面板走（setOnHidden 时 clear），不随单次粘贴清除。
-      // 5 分钟过期由 getHwnd 内部处理；外部窗口切换由 pasteTo 的 IsWindow 校验兜底。
+      // 目标有效性由 pasteTo 的 IsWindow 校验兜底；切窗由上方 Z 序下探实时重抓。
       // 2026-09-10 焦点模型回切：窗口恒为可聚焦，粘贴后不再切回不可聚焦。
       if (!result.ok) {
         // 粘贴失败时面板保持显示：用户可直接重试或改用单击复制，不打断操作流
@@ -3068,6 +3599,12 @@ window.__clipSenseBarHover = function (on) {
     // 自动打标签设置（渲染层启动拉取；变更经 tag-settings-updated 广播）
     ipcMain.handle('get-tag-settings', () => this.storage.getTagSettings());
 
+    // 筛选直达项配置（2026-12-07 调研落地）：渲染层启动拉取；托盘勾选变更经 quick-access-changed 广播
+    ipcMain.handle('get-quick-access-config', () => this.storage.getQuickAccess());
+
+    // 面板元素显隐配置（2026-12-07 小M 拍板）：渲染层启动拉取；托盘勾选变更经 panel-ui-changed 广播
+    ipcMain.handle('get-panel-ui-config', () => this.storage.getPanelUiConfig());
+
     // ========== 倒计时 ==========
 
     // 查询当前倒计时状态
@@ -3084,6 +3621,11 @@ window.__clipSenseBarHover = function (on) {
       // 抢焦后前台变自身窗口，captureForeground 会被过滤，双击时只能回退 tracked；
       // 不在此刷新则搜索/点击交互后 tracked 陈旧或被清空 → 粘贴焦点留在面板。
       if (this.focusTracker) this.focusTracker.refresh();
+      // 搜索需要真实键盘焦点：先临时移除 NOACTIVATE，再 show/focus。
+      // 不移除则 Windows 拒绝激活面板，输入/Ctrl+F 不可达（历史回切的根因）。
+      // 标志必须同步置 false，否则本次 show() 的 'show' 钩子会把 NOACTIVATE 重申回去。
+      this._mainPanelKeepNoActivate = false;
+      this._setNoActivate(this.mainWindow, false);
       this.mainWindow.show();
       this.mainWindow.moveTop();
       this.mainWindow.focus();
@@ -3102,6 +3644,9 @@ window.__clipSenseBarHover = function (on) {
       if (!this.mainWindow || this.mainWindow.isDestroyed()) return false;
       // 搜索结束：恢复自动隐藏（与渲染层 blur 事件双保险，18:42）
       if (this.edgeDetector) this.edgeDetector.setSearchActive(false);
+      // 搜索输入结束，恢复点击不夺焦；否则后续双击第一次点击仍会抢走目标焦点。
+      this._mainPanelKeepNoActivate = true;
+      this._setNoActivate(this.mainWindow, true);
       return true;
     });
 
@@ -3141,7 +3686,8 @@ window.__clipSenseBarHover = function (on) {
     // ========== 窗口固定 ==========
 
     ipcMain.handle('set-pinned', (event, pinned) => {
-      if (this.edgeDetector) this.edgeDetector.setPinned(pinned);
+      // 固定状态持久化（2026-12-02）：渲染层入口（双击固定等）与托盘 checkbox 同口径落盘
+      this._setWindowPinned(pinned);
       return true;
     });
 
@@ -3162,10 +3708,10 @@ window.__clipSenseBarHover = function (on) {
     });
 
     // ========== 新条目动画：贴边态触发条脉冲（V1.0.4 零几何变更版，2026-09-17） ==========
-    // 触发条物理窗口固定 24px「抽屉舞台」（创建处 width = DRAWER.restWidth + DRAWER.travel）：
+    // 触发条物理窗口固定 30px「抽屉舞台」（创建处 width = DRAWER.restWidth + DRAWER.travel）：
     // 抽屉拉出 / 光珠坠入 / 推回全程在窗口表面内以 CSS transform 回放，动画期零 setBounds——
     // transparent 窗口 resize 的 DWM 表面重分配是实机「弹出卡顿 + 闪烁一次」的根因。
-    // 命中区与舞台宽度解耦：唤出热区仍按屏缘 6px 锚定判定（edge-detector 轮询），
+    // 命中区与舞台宽度解耦：唤出热区仍按屏缘 12px 锚定判定（edge-detector 轮询），
     // 舞台多余 18px 点击穿透。连续到达时上一轮回放由 __clipSenseBarStop 复位重开。
     // 面板可见时渲染层不会发送此事件；触发条隐藏时仅回放（不可见无视觉副作用）。
     ipcMain.on('window-entry-pulse', () => {
@@ -3187,6 +3733,12 @@ window.__clipSenseBarHover = function (on) {
     // 渲染层点击菜单项：带 action id 回传，主进程查表执行原 template click 函数
     ipcMain.on('tray-menu:action', (_event: unknown, id: unknown, checked?: unknown, confirmed?: unknown) => {
       this._dispatchTrayAction(id, checked, confirmed);
+    });
+    // 取色器期间 blur 让位（2026-12-02 批次三 M6 / P-3）：负载 boolean——true 表示系统
+    // 取色器打开期间请勿因 blur 收起菜单；false 表示取色器已关、恢复「失焦即收」。
+    // 非布尔值一律按 false 处理（防半开：置位后永不释放）。
+    ipcMain.on('tray-menu:hold-blur', (_event: unknown, hold: unknown) => {
+      this._setTrayMenuHoldBlur(hold === true);
     });
     // Esc / 失焦关闭整个托盘菜单浮窗
     ipcMain.on('tray-menu:close', () => {
@@ -3216,6 +3768,11 @@ window.__clipSenseBarHover = function (on) {
     // ignore=false 恢复交互。窗在即接受指令，不在「显示时强制重置为不穿透」——
     // hide 前渲染层可能停在 ignore=true，残留会让下次弹窗整体点不动。
     ipcMain.on('tray-menu:ignore-mouse', (_event: unknown, ignore: unknown) => {
+      // Linux 穿透守卫（2026-12-02 批次三 M8）：{ forward: true } 在 Linux 不生效——一旦
+      // 整窗穿透，渲染层收不到 pointermove，再也发不出 ignore=false；指针进入卡片上方
+      // 透明区后整窗穿透无法恢复（菜单看得见点不动）。Linux 上一律不处理：透明边距保留
+      // 点击拦截，是可接受的降级；blur 处理器里的 setIgnoreMouseEvents(false) 复位不受影响。
+      if (process.platform === 'linux') return;
       const win = this.trayMenuWindow;
       if (!win || win.isDestroyed()) return;
       if (typeof ignore !== 'boolean') return;
@@ -3616,6 +4173,36 @@ window.__clipSenseBarHover = function (on) {
 
     // ========== 轻量升级链路（2026-09-20，自研：不引 electron-updater） ==========
 
+    // 检查更新独立窗（2026-12-01）：开窗初始化载荷 + 关闭按钮
+    ipcMain.handle('update:init', () => ({
+      currentVersion: app.getVersion(),
+      undoWarning: (this.monitor && this.monitor.canUndoClear())
+        ? '注意：当前有 60 秒撤销窗口内的历史，安装会永久删除这些待恢复记录。'
+        : '',
+    }));
+    ipcMain.on('update:close', () => {
+      if (this.updateWindow && !this.updateWindow.isDestroyed()) this.updateWindow.close();
+    });
+    // ready 态撤销警告占高：渲染层请求把窗口从 320×360 临时增高到 392px（2026-12-02 二轮收紧）。
+    // demo 里直接改 DOM 高度，真实窗口须由主进程 setBounds；中心锚定 y 上移增量/2，避免视觉跳动。
+    // 仅处理本窗 sender，防止其他窗口误发。复原由 doCheck / closeWindow 发 false。
+    ipcMain.on('update:resize', (event, tall: unknown) => {
+      const win = this.updateWindow;
+      if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
+      try {
+        const b = win.getBounds();
+        const h = tall === true ? 392 : 360;
+        if (b.height !== h) {
+          win.setBounds({
+            x: b.x,
+            y: b.y - Math.round((h - b.height) / 2),
+            width: b.width,
+            height: h,
+          });
+        }
+      } catch (_) { /* 窗口正在关闭 */ }
+    });
+
     // 检测新版本（GitHub Releases latest）
     ipcMain.handle('update-check', async () => {
       try {
@@ -3672,6 +4259,266 @@ window.__clipSenseBarHover = function (on) {
     }
   }
 
+  // ========== 待办手动添加与到期提醒（2026-12-07 REQ-待办手动添加与到期提醒） ==========
+
+  /**
+   * 初始化待办到期提醒：升级首启一次性迁移 → 创建提醒窗句柄 → 3s 空闲预热 → 启动 5s 扫描器（spec C1）。
+   * 在历史恢复（loadFromStorage）之后调用；调用方以 try/catch 包住——本模块异常不得中断启动（spec §3-7）。
+   * 首次扫描在 5s 后：避开开机首秒的面板入场动画；≤24h 错过的提醒届时补发（spec C4）。
+   */
+  _initTodoReminder(): void {
+    // ① 升级首启一次性迁移（先于扫描器启动；本方法自身不抛）
+    this._bootstrapTodoReminderOnce();
+    this._todoNotify = createTodoNotifyWindow({
+      BrowserWindow,
+      screen,
+      htmlPath: path.join(__dirname, '../renderer/todo-notify.html'),
+      onAction: (action, id) => this._onTodoNotifyAction(action, id),
+      // 提醒窗懒创建：主题变量需在此补挂（_applyThemeToWindows 只覆盖启动时已存在的窗口）。
+      // 句柄在页面握手（可能早于 did-finish-load）时即展示：除 _hookThemeInjection（钩 did-finish-load）外，
+      // 在握手时刻再注入一次（幂等），作为二保险
+      onCreated: (win) => {
+        const w = win as unknown as MenuWindowWindow;
+        this._hookThemeInjection(w);
+        w.webContents.once('todo-notify:ready', () => this._applyThemeToWindow(w));
+      },
+      // 主题闸门（页面方向实测）：页面 ready 在 DOMContentLoaded 发出，而注入脚本异步执行——
+      // 若收到 ready 就立即 show，首帧会先闪兜底紫。句柄在页面就绪后、首次展示前调用一次并等其完成
+      themeGate: (win) => this._themeGateForWindow(win as unknown as MenuWindowWindow),
+      // 平台经参数注入（darwin 下窗口参数分支，照搬桌宠舞台 / 贴边条的实机修法，评审 R-09）
+      platform: process.platform,
+      // 出队前复核（评审 R-04）：排队期间条目已在面板被完成 / 删除 → 不再弹
+      shouldShow: (id) => {
+        const item = this.monitor.getHistory().find((h) => h.id === id);
+        return !!item && !!item.todo && !item.todo.completed;
+      },
+      // 每次展示后重申 WS_EX_NOACTIVATE（评审 R-07，桌宠 / 主面板同款）：focusable:false 只禁键盘焦点链，
+      // 鼠标点击仍会触发激活；_applyNoActivate 自带平台守卫与 try/catch
+      onShown: (win) => {
+        if (typeof this._applyNoActivate !== 'function') return;
+        try { this._applyNoActivate(win as unknown as { getNativeWindowHandle: () => Buffer }); } catch (_) { /* 重申失败不影响展示 */ }
+      },
+      diag: (line) => _modDiag('[TodoNotify] ' + line),
+    });
+    // ② 空闲预热（编排裁定）：3s 后预建提醒窗，页面与主题在首次扫描（5s）前就绪；
+    //    预热失败或 3s 内就到期的提醒仍走句柄的懒建排队路径。unref：不拖住进程退出
+    this._todoNotifyWarmupTimer = setTimeout(() => {
+      this._todoNotifyWarmupTimer = null;
+      try { this._todoNotify?.ensure(); } catch (_) { /* 预热失败不影响提醒链路 */ }
+    }, TODO_NOTIFY_WARMUP_MS);
+    if (this._todoNotifyWarmupTimer && typeof this._todoNotifyWarmupTimer.unref === 'function') {
+      this._todoNotifyWarmupTimer.unref();
+    }
+    // ③ 到期扫描器
+    this._todoReminderTimer = setInterval(() => this._scanTodoReminders(), TODO_REMINDER_SCAN_MS);
+  }
+
+  /**
+   * 升级首启一次性迁移（2026-12-07 编排裁定：提醒功能从升级后首启此刻起算）：
+   * 存量未完成且已过生效时间点的待办直接置「已提醒」，避免升级后 5s 内逐条补弹（「升级即响」最坏形态）。
+   * 一次性语义靠配置键 todoReminderBootstrapped 保证——此后重启 / 唤醒仍按 spec C4 正常补发 ≤24h 错过的提醒。
+   * 读 / 写配置各自 try/catch：读失败或返回非对象按「尚未迁移」处理（多标不多弹）；写失败下次启动重做；全程不抛。
+   * （注：storage._writeConfig 当前内部吞掉写失败、从不抛——真实写失败表现为键未落盘，下次启动自然重做；
+   * 这里的 try/catch 是防 storage 日后改为抛错的护栏。）
+   * @return 本次标记的待办条数（已迁移过返回 0）
+   */
+  _bootstrapTodoReminderOnce(): number {
+    let marked = 0;
+    try {
+      let bootstrapped = false;
+      try {
+        const cfg = this.storage._readConfig();
+        bootstrapped = !!cfg && typeof cfg === 'object' && cfg.todoReminderBootstrapped === true;
+      } catch (err) {
+        _modDiag('[TodoReminder] 升级首启迁移：读配置失败，按「尚未迁移」处理: ' + (err instanceof Error ? err.message : String(err)));
+      }
+      if (bootstrapped) return 0;
+      const now = Date.now();
+      for (const item of this.monitor.getHistory()) {
+        const todo = item && item.todo;
+        if (!todo || todo.completed) continue;
+        const effectiveAt = effectiveReminderAt(todo);
+        if (effectiveAt === null || effectiveAt > now || todo.remindedFor === effectiveAt) continue;
+        if (this.monitor.markTodoReminded(item.id, effectiveAt).ok) marked++;
+      }
+      try {
+        this.storage._writeConfig({ todoReminderBootstrapped: true });
+      } catch (err) {
+        _modDiag('[TodoReminder] 升级首启迁移：写配置失败，下次启动重做: ' + (err instanceof Error ? err.message : String(err)));
+      }
+      _modDiag('[TodoReminder] 升级首启迁移完成：已标记 ' + marked + ' 条存量过期待办（不补弹）');
+    } catch (err) {
+      _modDiag('[TodoReminder] 升级首启迁移异常（忽略，不影响提醒初始化）: ' + (err instanceof Error ? err.message : String(err)));
+    }
+    return marked;
+  }
+
+  /**
+   * 提醒窗主题闸门（2026-12-07 页面方向实测）：对窗口执行一次主题变量注入并返回其 Promise，
+   * 供提醒窗句柄在页面就绪后、首次展示前等待——防止首帧先闪兜底紫。
+   * 脚本与 _applyThemeToWindow 同源（themeInjectScript + deriveTheme + _getThemeOverrides）；
+   * 注入失败（reject / 同步抛错 / 窗口已销毁）也 resolve：闸门不阻塞展示。
+   * @param win 提醒窗
+   * @return 注入完成的 Promise（永不 reject）
+   */
+  _themeGateForWindow(win: MenuWindowWindow): Promise<unknown> {
+    try {
+      if (!win || win.isDestroyed() || !win.webContents) return Promise.resolve(undefined);
+      const state = this._getThemeOverrides();
+      const script = themeInjectScript(deriveTheme(state.themeColor, {
+        border: state.themeBorderColor,
+        title: state.themeTitleColor,
+      }));
+      return Promise.resolve(win.webContents.executeJavaScript(script)).catch(() => undefined);
+    } catch (_) {
+      return Promise.resolve(undefined);
+    }
+  }
+
+  /** 退出清理（before-quit）：停扫描器、清预热定时器并销毁提醒窗；重复调用无副作用 */
+  _disposeTodoReminder(): void {
+    if (this._todoReminderTimer) {
+      clearInterval(this._todoReminderTimer);
+      this._todoReminderTimer = null;
+    }
+    if (this._todoNotifyWarmupTimer) {
+      clearTimeout(this._todoNotifyWarmupTimer);
+      this._todoNotifyWarmupTimer = null;
+    }
+    if (this._todoNotify) {
+      this._todoNotify.destroy();
+      this._todoNotify = null;
+    }
+  }
+
+  /**
+   * 扫描到期待办（spec C1–C4 / C10 / C11）：取 history 中带 todo 的条目映射成 ReminderTodoView → scanDueReminders。
+   * 「先写标记、后展示」：silent 与 notify 都先 markTodoReminded(id, 生效时间)，再对 notify 入队提醒窗——
+   * 保证同一时间点只弹一次、进程重启不重弹（spec C3 / §3-3）。整体 try/catch：扫描异常只落诊断，下轮重试。
+   */
+  _scanTodoReminders(): void {
+    try {
+      const now = Date.now();
+      const views: ReminderTodoView[] = [];
+      for (const item of this.monitor.getHistory()) {
+        if (!item || !item.todo) continue;
+        views.push({
+          id: item.id,
+          title: item.todo.title,
+          completed: !!item.todo.completed,
+          notify: item.todo.notify,
+          dueAt: item.todo.dueAt,
+          snoozeUntil: item.todo.snoozeUntil,
+          remindedFor: item.todo.remindedFor,
+          tags: item.todo.tags,
+        });
+      }
+      const { notify, silent } = scanDueReminders(views, now);
+      // 先写标记（silent 与 notify 都写）
+      let marked = false;
+      const ready: Array<{ view: ReminderTodoView; effectiveAt: number }> = [];
+      for (const view of silent) {
+        const effectiveAt = effectiveReminderAt(view);
+        if (effectiveAt !== null && this.monitor.markTodoReminded(view.id, effectiveAt).ok) marked = true;
+      }
+      for (const view of notify) {
+        const effectiveAt = effectiveReminderAt(view);
+        if (effectiveAt === null) continue;
+        // 写标记先于展示；标记失败（条目已不存在）则不展示
+        if (this.monitor.markTodoReminded(view.id, effectiveAt).ok) {
+          marked = true;
+          ready.push({ view, effectiveAt });
+        }
+      }
+      // 标记落盘先于展示（评审 R-15）：标记走 500ms 防抖，窗口期内进程被强杀会重启重弹——
+      // 有标记写入就同步落盘一次（一轮扫描至多一次）
+      if (marked) {
+        try { this.monitor.flushSync(); } catch (err) {
+          _modDiag('[TodoReminder] 标记后同步落盘失败（不影响提醒）: ' + (err instanceof Error ? err.message : String(err)));
+        }
+      }
+      // 提醒窗句柄缺席（初始化失败）：仍已写标记，只标记不弹
+      const notifyHandle = this._todoNotify;
+      if (!notifyHandle) return;
+      for (const entry of ready) {
+        const view = entry.view;
+        const sensitive = isSensitiveTodo(view);
+        notifyHandle.enqueue({
+          id: view.id,
+          // 敏感标签待办不外发标题（隐私红线，spec C11）
+          title: sensitive ? '' : truncateNotifyTitle(view.title),
+          dueAt: typeof view.dueAt === 'number' && Number.isFinite(view.dueAt) ? view.dueAt : null,
+          snoozeUntil: typeof view.snoozeUntil === 'number' && Number.isFinite(view.snoozeUntil) ? view.snoozeUntil : null,
+          sensitive,
+          overdueMs: now - entry.effectiveAt,
+        });
+      }
+    } catch (err) {
+      _modDiag('[TodoReminder] 扫描异常（忽略，下轮重试）: ' + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  /**
+   * 提醒窗动作分发（spec C6–C9）：open 唤面板并定位该待办；done 置已完成并同步面板；
+   * snooze 稍后 10 分钟（monitor 默认时长）；dismiss 仅收起。任何异常只落诊断。
+   * @param action 页面回传的动作
+   * @param id 待办所在条目 id
+   */
+  _onTodoNotifyAction(action: string, id: string): void {
+    try {
+      if (action === 'open') {
+        this._focusTodo(id);
+      } else if (action === 'done') {
+        if (this.monitor.completeTodo(id).ok) this.pushHistory();
+      } else if (action === 'snooze') {
+        // 编排裁定（2026-12-07）：snooze 后不推送面板（面板不展示「已稍后」状态）
+        this.monitor.snoozeTodo(id, Date.now());
+      }
+      // dismiss：仅收起，无后续动作
+    } catch (err) {
+      _modDiag('[TodoNotify] 动作处理异常 action=' + action + ' id=' + String(id) + ': '
+        + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  /**
+   * 「查看待办」（spec C6）：唤出主面板（贴边检测器 forceShow；缺席时 showInactive——兜底分支同样不夺焦，
+   * 评审 R-14），再推送 todo:focus 让渲染层切待办视图并高亮该行。主窗口不存在 / 已销毁时静默。
+   * @param id 待办所在条目 id
+   */
+  _focusTodo(id: string): void {
+    try {
+      if (this.edgeDetector) this.edgeDetector.forceShow();
+      else if (this.mainWindow && !this.mainWindow.isDestroyed()) this.mainWindow.showInactive();
+      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+        this.mainWindow.webContents.send('todo:focus', id);
+      }
+    } catch (err) {
+      _modDiag('[TodoNotify] 定位待办异常 id=' + String(id) + ': ' + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  /**
+   * 手动新建待办（spec A3–A4 / §5.2 todo:create）：载荷白名单归一化 → 入库 → 推送面板。
+   * 只收纯数据（零路径、零出网）；失败返回 { ok: false, error } 供渲染层 toast，表单与输入由渲染层保留。
+   * @param todo 渲染层经 IPC 传来的待办载荷
+   * @return 成功给出新条目 id；失败给出错误文案
+   */
+  _createTodo(todo: unknown): TodoCreateResult {
+    try {
+      const normalized = normalizeManualTodo(todo);
+      if (!normalized.ok) return { ok: false, error: normalized.error };
+      const item = this.monitor.createTodoItem(normalized.todo);
+      if (!item) return { ok: false, error: '待办数据非法' };
+      this.pushHistory();
+      return { ok: true, id: item.id };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      _modDiag('[TodoCreate] 新建待办异常: ' + message);
+      return { ok: false, error: message || '新建待办失败' };
+    }
+  }
+
   /** 自定义标签规则变更广播（托盘开关/管理面板保存共用，2026-10-11） */
   _broadcastTagRulesUpdated(): void {
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
@@ -3680,12 +4527,40 @@ window.__clipSenseBarHover = function (on) {
   }
 
   /**
-   * 给窗口加 WS_EX_NOACTIVATE 样式：鼠标点击不激活窗口、不抢前台。
+   * 强制窗口不占任务栏（2026-12-11 实测修复）。
+   * 现场枚举：skipTaskbar:true 创建的主面板/托盘菜单/提醒窗 EXSTYLE 均无
+   * WS_EX_TOOLWINDOW（0x80）也无 owner → Windows 仍给它们生成任务栏按钮，
+   * 用户从任务栏关窗即销毁 mainWindow。Electron 的 setSkipTaskbar 只保证
+   * 当时删 Tab，hide→show / 置顶级别变化后按钮会复活。这里直接写
+   * GWL_EXSTYLE：置 TOOLWINDOW、清 APPWINDOW，且保留其余位（TOPMOST/NOACTIVATE/LAYERED）。
+   */
+  _ensureNoTaskbar(win: { getNativeWindowHandle: () => Buffer }): void {
+    if (process.platform !== 'win32') return;
+    try {
+      const koffi = require('koffi');
+      const user32 = koffi.load('user32.dll');
+      const GetWindowLongPtrW = user32.func('intptr_t __stdcall GetWindowLongPtrW(intptr_t hWnd, int nIndex)');
+      const SetWindowLongPtrW = user32.func('intptr_t __stdcall SetWindowLongPtrW(intptr_t hWnd, int nIndex, intptr_t dwNewLong)');
+      const GWL_EXSTYLE = -20;
+      const WS_EX_TOOLWINDOW = 0x00000080;
+      const WS_EX_APPWINDOW = 0x00040000;
+      const hwnd = win.getNativeWindowHandle().readBigInt64LE(0);
+      const curRaw = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as number | bigint;
+      const cur = typeof curRaw === 'bigint' ? curRaw : BigInt(Math.round(curRaw));
+      const next = (cur | BigInt(WS_EX_TOOLWINDOW)) & ~BigInt(WS_EX_APPWINDOW);
+      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, typeof curRaw === 'bigint' ? next : Number(next));
+    } catch (_) { /* 平台不支持/koffi 缺失时静默降级 */ }
+  }
+
+  /**
+   * 切换 WS_EX_NOACTIVATE 样式：鼠标点击不激活窗口、不抢前台。
    * 这是 Ditto/uTools 类工具「点击不夺焦」的标准实现（Electron 无直接参数）。
    * focusable:false 只禁键盘焦点链，鼠标点击默认仍会触发 WM_MOUSEACTIVATE 激活；
    * NOACTIVATE 从源头禁掉，目标窗口自始至终保持焦点。
+   * 2026-12-01：主面板常态开启；focus-search 时临时关闭以恢复键盘输入，
+   * blur-search / 面板隐藏后恢复。桌宠舞台仍常开（旧调用点不变）。
    */
-  _applyNoActivate(win: { getNativeWindowHandle: () => Buffer }) {
+  _setNoActivate(win: { getNativeWindowHandle: () => Buffer }, enabled: boolean) {
     if (process.platform !== 'win32') return;
     try {
       const koffi = require('koffi');
@@ -3702,16 +4577,73 @@ window.__clipSenseBarHover = function (on) {
       // 读写类型自适应归一（EXSTYLE 实际都在低 32 位，Number 化安全）。
       const curRaw = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as number | bigint;
       const cur = typeof curRaw === 'bigint' ? curRaw : BigInt(Math.round(curRaw));
-      // NOACTIVATE + TOPMOST（alwaysOnTop 在 Electron 内部也设 TOPMOST，这里补齐以防重置）
-      const newStyle = (cur | BigInt(WS_EX_NOACTIVATE) | BigInt(WS_EX_TOPMOST));
+      // 先清 NOACTIVATE 位再按开关置位；TOPMOST 始终补齐（alwaysOnTop 内部也设该位）
+      const base = (cur & ~BigInt(WS_EX_NOACTIVATE)) | BigInt(WS_EX_TOPMOST);
+      const newStyle = enabled ? (base | BigInt(WS_EX_NOACTIVATE)) : base;
       const newStyleOut = typeof curRaw === 'bigint' ? newStyle : Number(newStyle);
       SetWindowLongPtrW(hwnd, GWL_EXSTYLE, newStyleOut);
       const afterRaw = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as number | bigint;
       const after = typeof afterRaw === 'bigint' ? afterRaw : BigInt(Math.round(afterRaw));
       const applied = (after & BigInt(WS_EX_NOACTIVATE)) !== 0n;
-      console.log(`[Spike] WS_EX_NOACTIVATE ${applied ? '已应用' : '应用失败'}: hwnd=${hwnd} exstyle 0x${cur.toString(16)} -> 0x${after.toString(16)}`);
+      console.log(`[Spike] WS_EX_NOACTIVATE ${enabled ? '请求应用' : '请求移除'} applied=${applied}: hwnd=${hwnd} exstyle 0x${cur.toString(16)} -> 0x${after.toString(16)}`);
     } catch (err) {
-      console.warn('[Spike] WS_EX_NOACTIVATE 应用失败:', (err as Error).message);
+      console.warn('[Spike] WS_EX_NOACTIVATE 切换失败:', (err as Error).message);
+    }
+  }
+
+  /** 常开 NOACTIVATE（桌宠舞台与面板隐藏恢复的语义入口） */
+  _applyNoActivate(win: { getNativeWindowHandle: () => Buffer }) {
+    this._setNoActivate(win, true);
+  }
+
+  /**
+   * _diagCapture 的 Z 序兜底：唤出时前台不可用（桌面/任务栏/无前台）时，
+   * 抓面板正下方压着的顶层窗口写回 tracked（Ditto 同款 GW_HWNDNEXT 下探）。
+   * 仅在 tracked 当前为 0 时调用——避免覆盖已有有效记录。
+   */
+  _diagCaptureZFallback(ft: IndexFocusTrackerApi): void {
+    let fb = 0;
+    try {
+      if (this.mainWindow && !this.mainWindow.isDestroyed() && this.pasteBridge) {
+        const hb = this.mainWindow.getNativeWindowHandle();
+        const panelHwnd = Number(hb.readBigUInt64LE(0));
+        fb = this.pasteBridge.captureBelow(panelHwnd);
+      }
+    } catch { /* 回退失败保持 0 */ }
+    if (fb > 0) _modDiag(`[Paste] capture z-fallback hwnd=${fb}`);
+    if (fb > 0) {
+      ft._targetHwnd = fb;
+      ft._trackedAt = Date.now();
+    } else {
+      ft._targetHwnd = 0;
+      ft._trackedAt = 0;
+    }
+  }
+
+  /**
+   * 持续跟踪真实前台窗口（2026-12-01 四修·切窗场景）。
+   * 面板常显（Ditto 模型双击不收面板）时，唤出瞬间的 capture 只跑一次；用户切到
+   * 别的程序后再双击，tracked 仍是旧目标。每 200ms 抓一次前台（过滤自身进程 /
+   * Shell 瞬态 / 不可见），命中即刷新 tracked，使双击回退 tracked 时粘到当前程序。
+   * 面板自身被 captureForeground 的自身进程过滤挡住，不会污染 tracked。
+   */
+  _startForegroundTracking(): void {
+    if (process.platform !== 'win32') return;
+    if (this._fgTrackPollId) return;
+    this._fgTrackPollId = setInterval(() => {
+      if (!this.pasteBridge || !this.focusTracker) return;
+      const hwnd = this.pasteBridge.captureForeground(); // 已过滤自身/瞬态，失败返回 0
+      if (hwnd > 0) {
+        this.focusTracker._targetHwnd = hwnd;
+        this.focusTracker._trackedAt = Date.now();
+      }
+    }, 200);
+  }
+
+  _stopForegroundTracking(): void {
+    if (this._fgTrackPollId) {
+      clearInterval(this._fgTrackPollId);
+      this._fgTrackPollId = null;
     }
   }
 
@@ -3727,28 +4659,22 @@ window.__clipSenseBarHover = function (on) {
     if (r.hwnd > 0) {
       ft._targetHwnd = r.hwnd;
       ft._trackedAt = Date.now();
-    } else {
-      // Z 序回退（2026-10-29 双击粘贴修复第二幕）：唤出时前台是任务栏/桌面
-      //（Shell_TrayWnd 等被过滤 → tracked=0）时，面板正下方压着的顶层窗口
-      // 就是用户刚才在用的应用——Ditto 同款 GW_HWNDPREV 下探补抓
-      let fb = 0;
-      try {
-        if (this.mainWindow && !this.mainWindow.isDestroyed() && this.pasteBridge) {
-          const hb = this.mainWindow.getNativeWindowHandle();
-          const panelHwnd = Number(hb.readBigUInt64LE(0));
-          fb = this.pasteBridge.captureBelow(panelHwnd);
-        }
-      } catch { /* 回退失败保持 0 */ }
-      if (fb > 0) _modDiag(`[Paste] capture z-fallback hwnd=${fb}`);
-      // 修复（2026-11-11 守护用例锁定）：fb 命中时必须写回 tracked，否则「唤出时前台=桌面/任务栏」
-      // 场景 tracked 恒 0 → 双击无目标必失效；此前 fb 只落日志、随后被无条件清零
-      if (fb > 0) {
-        ft._targetHwnd = fb;
-        ft._trackedAt = Date.now();
+    } else if (r.reason === 'self-process') {
+      // 四修（2026-12-01）：抓到面板自身（self-process）时**绝不**用 Z 序下探覆盖
+      // tracked。面板常显 + 调试态 DevTools 常驻时，面板正下方第一个窗口通常是
+      // 终端宿主/DevTools（实机 133562），不是用户目标。此前下探把它写进 tracked，
+      // 把唤出前抓对的 WorkBuddy(657804) 覆盖掉 → 双击粘错窗口。已有 tracked 直接
+      // 保留（持续跟踪轮询会维持其新鲜度）；tracked 仍为 0 才走下方兜底。
+      _modDiag('[Paste] capture self-process → keep tracked=' + ft._targetHwnd);
+      if (ft._targetHwnd) {
+        // 保留有效记录，不覆盖
       } else {
-        ft._targetHwnd = 0;
-        ft._trackedAt = 0;
+        this._diagCaptureZFallback(ft);
       }
+    } else {
+      // reason=no-foreground / shell-or-transient / error：唤出时前台是桌面/任务栏
+      // 才走 Z 序兜底，抓面板正下方压着的顶层窗口（Ditto 同款）。
+      this._diagCaptureZFallback(ft);
     }
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       this.mainWindow.webContents.executeJavaScript(
@@ -3780,6 +4706,9 @@ window.__clipSenseBarHover = function (on) {
   }
 
   async init() {
+    // FFI 健康自检：koffi .node 缺失是双击粘贴/不夺焦全体失效的静默根因，
+    // 必须在日志里留下显式结论（2026-12-01 三轮定位教训）。
+    _diagnoseFfiBinding();
     this.createWindow();
     this.initTray();
     this.registerShortcut();
@@ -3797,6 +4726,10 @@ window.__clipSenseBarHover = function (on) {
     this.edgeDetector.setPassthroughOpacity(this._getPassthroughOpacity());
     // 固定档透明度持久化（2026-11-16 滑块窗）：启动应用 config.pinnedOpacity（null=默认 0.6）
     this.edgeDetector.setPinnedOpacity(this._getPinnedOpacity());
+    // 固定窗口状态恢复（2026-12-02 小M）：启动读 config.windowPinned 应用到 edgeDetector，
+    // restoreStateOnly 只落内存态不弹窗——启动时面板保持隐藏，首次唤出即固定语义
+    //（不自动隐藏）；置顶等级窗口创建时已设，无需重申。
+    this.edgeDetector.setPinned(this._getWindowPinned(), { restoreStateOnly: true });
     // 修饰键（Alt）按住穿透（2026-10-13）：注入全局键态探针（koffi 惰性绑定，非 win32 恒 false）+
     // 取证日志句柄（§5-③：落盘 userData，逐站编号定位链路断点）
     this.edgeDetector.setModifierProbe(() => _isAltPhysicallyDown(), _modDiag);
@@ -3812,6 +4745,9 @@ window.__clipSenseBarHover = function (on) {
       // 面板收起后句柄生命周期结束：下次唤出时重新 capture。
       // （双击不收面板，同一显示周期内句柄持续有效，支持连续粘贴多条目）
       this.focusTracker!.clear(); // 回调触发时 init 已完成创建（运行时恒非空）
+      // 搜索态收起兜底：无论 blur-search 是否走到，隐藏后都回到不夺焦常态。
+      this._mainPanelKeepNoActivate = true;
+      if (this.mainWindow && !this.mainWindow.isDestroyed()) this._setNoActivate(this.mainWindow, true);
       // 桌宠模式：面板收起 → 舞台回归。改走 _showPetWindow（show 后重申置顶）：
       // hide→show 周期是掉 topmost 带的高频路径——置顶丢失的主要场景
       if (this._petModeOn && (!this.petStage || this.petStage.isDestroyed())) {
@@ -3827,6 +4763,9 @@ window.__clipSenseBarHover = function (on) {
     this.pasteBridge = new PasteBridge();
     // 诊断直写面经结构接口收口（FocusTracker 私有字段外部直写为既有债务，运行时零改动）
     this.focusTracker = new FocusTracker(this.pasteBridge) as unknown as IndexFocusTrackerApi;
+    // 切窗场景（2026-12-01 四修）：面板常显时持续跟踪真实前台，用户切到别的程序后
+    // tracked 自动更新，双击回退 tracked 即粘到当前程序，不靠 Z 序猜面板下方窗口。
+    this._startForegroundTracking();
     // 窗口可见性权威推送（2026-09-30）：backgroundThrottling:false（弹出闪烁修复引入）
     // 的副作用是 document.visibilityState 恒 'visible'（窗口隐藏也不变），渲染层贴边
     // 动画 gate 依赖 visibilityState==='hidden' 判定 → 永不进入贴边态，动画播进隐藏
@@ -3858,7 +4797,16 @@ window.__clipSenseBarHover = function (on) {
     // 资格不保证保留——resume 重申全部置顶窗口（幂等尽力而为，失败静默）
     powerMonitor.on('resume', () => {
       if (this.petStage && !this.petStage.isDestroyed()) this.petStage.setAlwaysOnTop(true);
-      if (this.triggerWindow && !this.triggerWindow.isDestroyed()) this.triggerWindow.setAlwaysOnTop(true);
+      // 贴边条睡眠恢复后重申 screen-saver 带（2026-12-01 遮挡修复）：
+      // 不带 level 的 setAlwaysOnTop(true) 会落到 floating/normal，失去置顶强度。
+      if (this.triggerWindow && !this.triggerWindow.isDestroyed()) {
+        try {
+          this.triggerWindow.setAlwaysOnTop(true, process.platform === 'win32' ? 'screen-saver' : 'floating');
+        } catch (_) { /* 降级：保留构造器 alwaysOnTop */ }
+      }
+      // 待办到期提醒（2026-12-07）：睡眠唤醒后立即补扫一次（≤24h 错过的补发，spec C4）；
+      // 与被睡眠推迟的 5s 定时器叠加时靠 remindedFor 去重，不会重复弹
+      this._scanTodoReminders();
     });
     // Alt 残留自愈（2026-10-15 发现）：测试脚本/异常路径可能让物理 Alt 态残留
     // （S3 持续 active=true 但用户没按 Alt）→ 桌宠完全穿透不可交互。每 5s 复查
@@ -3889,6 +4837,7 @@ window.__clipSenseBarHover = function (on) {
       this._mainPanelDebugMode = cfg.mainPanelDebugMode === true;
       this._petDebugMode = cfg.petDebugMode === true;
       this._trayMenuDebugMode = cfg.trayMenuDebugMode === true;
+      this._updateWindowDebugMode = cfg.updateWindowDebugMode === true;
     } catch (_) { /* 读配置失败保持缺省值 */ }
     // 启动审计：把窗口弹出相关开关的落地值写进诊断日志，避免「改了但没生效」
     // 只能靠肉眼猜（2026-11-13 复现：config 缺键 + 缺省 true 导致开关形同虚设）。
@@ -3896,6 +4845,7 @@ window.__clipSenseBarHover = function (on) {
       + ' mainPanelDebugMode=' + this._mainPanelDebugMode
       + ' petDebugMode=' + this._petDebugMode
       + ' trayMenuDebugMode=' + this._trayMenuDebugMode
+      + ' updateWindowDebugMode=' + this._updateWindowDebugMode
       + ' petScale=' + this._petScale);
     this._applyHideMode();
 
@@ -3933,6 +4883,14 @@ window.__clipSenseBarHover = function (on) {
       console.log(`[Spike] 已从存储恢复 ${restoredCount} 条历史`);
     }
 
+    // 待办到期提醒（2026-12-07）：历史恢复之后初始化（5s 扫描 + 睡眠唤醒补发）。
+    // try/catch 包住：提醒模块任何异常只落诊断，不得中断启动（spec §3-7）
+    try {
+      this._initTodoReminder();
+    } catch (err) {
+      _modDiag('[TodoReminder] 初始化失败（提醒功能停用，不影响启动）: ' + (err instanceof Error ? err.message : String(err)));
+    }
+
     // 加密状态提示
     if (!this.storage.isEncryptionAvailable()) {
       console.warn('[Spike] ⚠ safeStorage 加密不可用（可能为 WSL/无钥匙串环境），历史将以明文落盘');
@@ -3945,6 +4903,17 @@ window.__clipSenseBarHover = function (on) {
       console.log(`[Spike] 剪贴板变化: ${item!.preview}`); // changed=true 分支 item 恒非空（tick 契约）
       // S1 埋点（2026-11-05 spec §一）：复制入库 +1（被动积累，零主动采集）
       try { if (this.statsStore) { this.statsStore.record('copy'); this._pushStatsSummary(); } } catch (_) {}
+      // 本地语义底座（2026-12-02）：规则前置后异步补 Todo 打分与语义标签；
+      // 模型未加载/失败时 analyze 返回 null，既有规则链路零影响。
+      if (item && item.type === 'text' && typeof item.text === 'string'
+        && semanticEngine.shouldAnalyze(item.text, item.tags)) {
+        semanticEngine.analyze(item.text, item.tags).then((result) => {
+          if (!result) return;
+          if (this.monitor.applySemanticResult(item.id, result.tags, result.todoScore, result.tagScores)) this.pushHistory();
+        }).catch((err: unknown) => {
+          console.warn('[Semantic] 后台分析失败:', (err as Error).message);
+        });
+      }
       this.pushHistory();
     });
 
@@ -3968,6 +4937,20 @@ window.__clipSenseBarHover = function (on) {
 }
 
 const spikeApp = new ClipboardSpikeApp();
+
+// 全局任务栏隔离（2026-12-11）：所有由本应用创建的窗口在 show 后统一强制
+// WS_EX_TOOLWINDOW，避免任务栏出现 ClipSense 图标（托盘工具不该占任务栏）。
+// 注册时机早于 createWindow()（在 app.whenReady 内调用），覆盖主面板/触发条/
+// 托盘菜单/桌宠/提醒窗/更新窗/技能窗等所有后续窗口。
+app.on('browser-window-created', (_e: unknown, win: any) => {
+  try {
+    // 创建当下先写一次（部分窗口全程不触发 show，如隐藏触发条宿主）
+    if (!win.isDestroyed()) spikeApp._ensureNoTaskbar(win);
+    win.on('show', () => {
+      if (win && !win.isDestroyed()) spikeApp._ensureNoTaskbar(win);
+    });
+  } catch (_) { /* 异常窗口对象不阻断创建 */ }
+});
 
 // JS 层异常快照接线（2026-10-11）：uncaughtException/unhandledRejection 记录完整快照后
 // 保持应用存活（托盘常驻工具单点 JS 异常不应整体退出）；原生崩溃由 Crashpad 接管
@@ -3996,9 +4979,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', () => {
     // 重复启动尝试：唤出已有实例的面板（未初始化完成时静默）
     _modDiag('[Boot] second-instance 事件（重复启动尝试）');
-    if (spikeApp.mainWindow && !spikeApp.mainWindow.isDestroyed()) {
-      spikeApp.mainWindow.show();
-    }
+    spikeApp._summonMainPanel();
   });
   app.whenReady().then(async () => {
     // macOS：菜单栏常驻工具形态——隐藏 Dock 图标（等同 Windows skipTaskbar；
@@ -4046,21 +5027,24 @@ app.on('window-all-closed', () => {
 });
 
 app.on('activate', () => {
-  // macOS：点击 Dock 图标（若可见）时唤出面板
-  if (spikeApp.mainWindow && !spikeApp.mainWindow.isDestroyed()) {
-    spikeApp.mainWindow.show();
-  }
+  // macOS：点击 Dock 图标（若可见）时唤出面板；统一走 forceShow，不直接 show() 已销毁窗口
+  spikeApp._summonMainPanel();
 });
 
 app.on('before-quit', () => {
+  // 2026-12-11：先置退出标志，close 拦截器据此放行销毁（否则托盘退出会被改隐藏挂住）
+  spikeApp._isQuitting = true;
   globalShortcut.unregisterAll();
   if (spikeApp.triggerWindow && !spikeApp.triggerWindow.isDestroyed()) {
     spikeApp.triggerWindow.destroy();
   }
   spikeApp.monitor.finalizeClear(); // 退出即落实清空：不让撤销窗口跨重启复活已清数据
   spikeApp.monitor.stop();
+  spikeApp._disposeTodoReminder(); // 待办到期提醒：停扫描器 + 销毁提醒窗（2026-12-07）
   if (spikeApp.edgeDetector) spikeApp.edgeDetector.stop();
   spikeApp._stopTrayMenuTopKeep();
+  spikeApp._stopTriggerTopKeep();
+  spikeApp._stopForegroundTracking();
   if (spikeApp.themeAutoScheduler) spikeApp.themeAutoScheduler.dispose();
 });
 

@@ -6,8 +6,8 @@
  *      GET https://api.github.com/repos/holdyounger/ClipSense/releases/latest
  *      （User-Agent 必须带，GitHub API 要求）
  *   2. downloadUpdate()  流式下载 NSIS 安装包到系统临时目录（onProgress 上报进度）
- *   3. installUpdate()   以 NSIS 静默参数 /S 拉起安装包后退出应用；
- *      安装收尾的「自动启动新版本」由 NSIS customInstall 负责（build/installer.nsh）
+ *   3. installUpdate()   拉起安装包（2026-12-02 起去掉 /S：显示交互式安装向导，
+ *      是否安装、如何安装全部交给用户决定）后退出应用；装后不自动启动新版本
  *
  * 版本比较自实现 compareVersion（三段数字），不引 semver 库。
  * 纯函数 compareVersion / parseTagName / pickInstallerAsset 可在纯 Node
@@ -481,9 +481,10 @@ export interface InstallResult {
 }
 
 /**
- * 拉起 NSIS 静默安装器（/S）后退出应用。安装收尾的「自动启动新版本」由
- * NSIS customInstall 负责（build/installer.nsh），本模块不再安排应用侧重启脚本
- *（2026-09-30 实机缺陷：cmd 轮询脚本卡死在 find 循环，已废弃，见 buildRestartScript）。
+ * 拉起 NSIS 交互式安装向导后退出应用（2026-12-02：去掉原 /S 静默参数）。
+ * 「是否升级」完全交给用户决定：由安装向导让用户确认安装、选择安装位置，
+ * 装后也不自动启动新版本（build/installer.nsh 不再 Exec）——用户自行决定何时启动。
+ * 本模块不安排应用侧重启脚本（2026-09-30 实机缺陷：cmd 轮询卡死，见 buildRestartScript）。
  *
  * 执行前用 fs.accessSync 确认安装包存在，避免「升级点击 → 拉起失败 → 应用未退出」。
  */
@@ -514,22 +515,21 @@ export function installUpdate(filePath: string): InstallResult {
     return { ok: true };
   }
 
-  // NSIS 静默安装会先检测运行中的应用；本进程退出与安装器启动存在竞态，
-  // 由安装器自身的关闭检测兜底（customInstall 负责装后自动启动）。
+  // 2026-12-02：去掉 /S，显示 NSIS 交互式安装向导——是否升级交给用户在向导里决定。
+  // 仍主动退出应用，确保安装器能覆盖正在运行的 exe（NSIS 不会再自动拉起新版本）。
   try {
-    const child = spawn(filePath, ['/S'], {
+    const child = spawn(filePath, [], {
       detached: true,
       stdio: 'ignore',
-      windowsHide: true,
+      windowsHide: false,   // 交互向导需要可见；原静默安装为 true
     });
     child.unref();
   } catch (err) {
     return { ok: false, error: `启动安装包失败: ${(err as Error).message}` };
   }
 
-  // 拉起安装器后退出应用。安装收尾的自动启动由 NSIS customInstall 负责
-  //（build/installer.nsh：静默升级完成后 Exec 启动新版本——比应用侧脚本更可靠，
-  //  v1.0.5.1 曾用应用侧 cmd 轮询脚本替代，实机卡死在 find 轮询已废弃）。
+  // 拉起交互安装器后退出应用，避免 exe 占用导致覆盖失败。
+  // 装后是否启动新版本完全由用户决定（build/installer.nsh 不再自动 Exec）。
   try {
     const app = getApp();
     if (app && app.quit) app.quit();
