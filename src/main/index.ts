@@ -72,6 +72,7 @@ interface IndexMainWindow {
   blur: () => void;
   setVisibleOnAllWorkspaces: (visible: boolean, options?: { visibleOnFullScreen?: boolean }) => void;
   setAlwaysOnTop: (flag: boolean, level?: string) => void;
+  setSkipTaskbar: (skip: boolean) => void;
   removeMenu: () => void;
   loadFile: (filePath: string) => unknown;
   loadURL: (url: string) => unknown;
@@ -79,8 +80,8 @@ interface IndexMainWindow {
   webContents: IndexWebContents;
   /** 原生 HWND（Z 序回退抓粘贴目标用，win x64 为 8 字节指针 Buffer） */
   getNativeWindowHandle: () => Buffer;
-  /** 'show' 事件订阅（NOACTIVATE 重申，2026-12-01） */
-  on: (event: string, listener: () => void) => void;}
+  /** 事件订阅（show 重申 NOACTIVATE / close 拦截，2026-12-01 / 12-11） */
+  on: (event: string, listener: (...args: any[]) => void) => void;}
 
 /** 触发条舞台窗口（主窗口面 + 贴边标记动态写入） */
 interface IndexTriggerWindow extends IndexMainWindow {
@@ -521,6 +522,10 @@ class ClipboardSpikeApp {
    *  NOACTIVATE 样式可能被 show()/showInactive() 重置（桌宠早有同款 topmost 丢失），
    *  故在窗口 'show' 事件里按本标志重申；搜索输入时临时置 false 允许聚焦。 */
   _mainPanelKeepNoActivate: boolean = true;
+  /** 应用正在退出（2026-12-11 关窗恢复修复）：before-quit 置位。
+   *  close 拦截器据此区分「用户/系统关窗」与「退出应用」——前者改隐藏保活，
+   *  后者放行销毁，避免托盘应用退出时被 close 拦截挂住。 */
+  _isQuitting: boolean = false;
   /** 前台窗口跟踪轮询（2026-12-01 四修·切窗场景）：面板常显时 tracked 原先只在
    *  唤出瞬间抓一次，用户切到别的程序后再双击仍粘旧目标。每 200ms 抓一次真实
    *  前台（非自身/非瞬态/可见），命中即刷新 tracked；面板自身被过滤不覆盖。 */
@@ -676,6 +681,29 @@ class ClipboardSpikeApp {
     this.mainWindow!.on('show', () => {
       if (this._mainPanelKeepNoActivate && this.mainWindow && !this.mainWindow.isDestroyed()) {
         this._applyNoActivate(this.mainWindow!);
+      }
+      // 2026-12-11 关窗恢复修复：skipTaskbar 同样会在 hide→show / 样式写入
+      // 周期丢失（与 NOACTIVATE 同类）。偶发丢失时 Windows 会给主面板生成
+      // 任务栏按钮，用户从任务栏关窗即销毁 mainWindow，之后再无唤出路径。
+      // 与 NOACTIVATE 一致在 show 后重申，幂等且不改焦点。
+      if (process.platform === 'win32' && this.mainWindow && !this.mainWindow.isDestroyed()) {
+        try { this.mainWindow.setSkipTaskbar(true); } catch (_) { /* 平台不支持则忽略 */ }
+      }
+    });
+
+    // 2026-12-11 关窗恢复修复：托盘应用的「关闭窗口」入口不能销毁主窗口。
+    // 旧实现无 close 拦截：任务栏按钮偶发出现后用户关窗 → mainWindow.isDestroyed()
+    // 恒 true，edge-detector 所有唤出路径早退，进程靠托盘驻留但面板永不再现。
+    // 非退出态改为「复位状态 + 隐藏」，退出态（before-quit 置位）原样放行。
+    this.mainWindow!.on('close', (e: { preventDefault: () => void }) => {
+      if (this._isQuitting) return;
+      e.preventDefault();
+      if (this.edgeDetector) {
+        this.edgeDetector.notifyExternalHide(); // 作废在途 show/hide 链 + 复位 isWindowVisible
+      }
+      const mw = this.mainWindow;
+      if (mw && !mw.isDestroyed()) {
+        if (mw.isVisible()) mw.hide();
       }
     });
 
@@ -3053,16 +3081,33 @@ window.__clipSenseBarHover = function (on) {
     return items;
   }
 
+  /**
+   * 统一唤出主面板（2026-12-11 关窗恢复修复）。
+   * second-instance / activate / 托盘等外部入口此前直接 mainWindow.show()：
+   * 窗口已销毁时会抛 "Object has been destroyed"，且绕过 EdgeDetector 的
+   * 位置夹紧、透明度与状态同步。统一改走 forceShow，销毁态由内部早退兜底。
+   */
+  _summonMainPanel(focusOnShow = false): void {
+    if (this.edgeDetector) {
+      this.edgeDetector.forceShow(null, focusOnShow);
+      return;
+    }
+    const mw = this.mainWindow;
+    if (!mw || mw.isDestroyed()) return;
+    mw.showInactive(); // 兜底路径同样不夺焦（对齐 _beginShowTransition）
+  }
+
   toggleWindow() {
     if (this.edgeDetector) {
       this.edgeDetector.toggle();
       return;
     }
-    if (!this.mainWindow) return;
-    if (this.mainWindow.isVisible()) {
-      this.mainWindow.hide();
+    const mw = this.mainWindow;
+    if (!mw || mw.isDestroyed()) return;
+    if (mw.isVisible()) {
+      mw.hide();
     } else {
-      this.mainWindow.show();
+      mw.showInactive();
     }
   }
 
@@ -4894,9 +4939,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', () => {
     // 重复启动尝试：唤出已有实例的面板（未初始化完成时静默）
     _modDiag('[Boot] second-instance 事件（重复启动尝试）');
-    if (spikeApp.mainWindow && !spikeApp.mainWindow.isDestroyed()) {
-      spikeApp.mainWindow.show();
-    }
+    spikeApp._summonMainPanel();
   });
   app.whenReady().then(async () => {
     // macOS：菜单栏常驻工具形态——隐藏 Dock 图标（等同 Windows skipTaskbar；
@@ -4944,13 +4987,13 @@ app.on('window-all-closed', () => {
 });
 
 app.on('activate', () => {
-  // macOS：点击 Dock 图标（若可见）时唤出面板
-  if (spikeApp.mainWindow && !spikeApp.mainWindow.isDestroyed()) {
-    spikeApp.mainWindow.show();
-  }
+  // macOS：点击 Dock 图标（若可见）时唤出面板；统一走 forceShow，不直接 show() 已销毁窗口
+  spikeApp._summonMainPanel();
 });
 
 app.on('before-quit', () => {
+  // 2026-12-11：先置退出标志，close 拦截器据此放行销毁（否则托盘退出会被改隐藏挂住）
+  spikeApp._isQuitting = true;
   globalShortcut.unregisterAll();
   if (spikeApp.triggerWindow && !spikeApp.triggerWindow.isDestroyed()) {
     spikeApp.triggerWindow.destroy();
