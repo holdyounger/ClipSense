@@ -4527,6 +4527,32 @@ window.__clipSenseBarHover = function (on) {
   }
 
   /**
+   * 强制窗口不占任务栏（2026-12-11 实测修复）。
+   * 现场枚举：skipTaskbar:true 创建的主面板/托盘菜单/提醒窗 EXSTYLE 均无
+   * WS_EX_TOOLWINDOW（0x80）也无 owner → Windows 仍给它们生成任务栏按钮，
+   * 用户从任务栏关窗即销毁 mainWindow。Electron 的 setSkipTaskbar 只保证
+   * 当时删 Tab，hide→show / 置顶级别变化后按钮会复活。这里直接写
+   * GWL_EXSTYLE：置 TOOLWINDOW、清 APPWINDOW，且保留其余位（TOPMOST/NOACTIVATE/LAYERED）。
+   */
+  _ensureNoTaskbar(win: { getNativeWindowHandle: () => Buffer }): void {
+    if (process.platform !== 'win32') return;
+    try {
+      const koffi = require('koffi');
+      const user32 = koffi.load('user32.dll');
+      const GetWindowLongPtrW = user32.func('intptr_t __stdcall GetWindowLongPtrW(intptr_t hWnd, int nIndex)');
+      const SetWindowLongPtrW = user32.func('intptr_t __stdcall SetWindowLongPtrW(intptr_t hWnd, int nIndex, intptr_t dwNewLong)');
+      const GWL_EXSTYLE = -20;
+      const WS_EX_TOOLWINDOW = 0x00000080;
+      const WS_EX_APPWINDOW = 0x00040000;
+      const hwnd = win.getNativeWindowHandle().readBigInt64LE(0);
+      const curRaw = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as number | bigint;
+      const cur = typeof curRaw === 'bigint' ? curRaw : BigInt(Math.round(curRaw));
+      const next = (cur | BigInt(WS_EX_TOOLWINDOW)) & ~BigInt(WS_EX_APPWINDOW);
+      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, typeof curRaw === 'bigint' ? next : Number(next));
+    } catch (_) { /* 平台不支持/koffi 缺失时静默降级 */ }
+  }
+
+  /**
    * 切换 WS_EX_NOACTIVATE 样式：鼠标点击不激活窗口、不抢前台。
    * 这是 Ditto/uTools 类工具「点击不夺焦」的标准实现（Electron 无直接参数）。
    * focusable:false 只禁键盘焦点链，鼠标点击默认仍会触发 WM_MOUSEACTIVATE 激活；
@@ -4911,6 +4937,18 @@ window.__clipSenseBarHover = function (on) {
 }
 
 const spikeApp = new ClipboardSpikeApp();
+
+// 全局任务栏隔离（2026-12-11）：所有由本应用创建的窗口在 show 后统一强制
+// WS_EX_TOOLWINDOW，避免任务栏出现 ClipSense 图标（托盘工具不该占任务栏）。
+// 注册时机早于 createWindow()（在 app.whenReady 内调用），覆盖主面板/触发条/
+// 托盘菜单/桌宠/提醒窗/更新窗/技能窗等所有后续窗口。
+app.on('browser-window-created', (_e: unknown, win: any) => {
+  try {
+    win.on('show', () => {
+      if (win && !win.isDestroyed()) spikeApp._ensureNoTaskbar(win);
+    });
+  } catch (_) { /* 异常窗口对象不阻断创建 */ }
+});
 
 // JS 层异常快照接线（2026-10-11）：uncaughtException/unhandledRejection 记录完整快照后
 // 保持应用存活（托盘常驻工具单点 JS 异常不应整体退出）；原生崩溃由 Crashpad 接管

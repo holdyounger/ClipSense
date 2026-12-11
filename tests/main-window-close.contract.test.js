@@ -123,3 +123,54 @@ test('运行时：窗口已销毁时关窗事件不再触碰 hide', () => {
   assert.equal(invokeClose(ctx), 1, '仍拦截事件');
   assert.deepEqual(calls, ['notify'], '不触碰已销毁窗口');
 });
+
+// ==================== 任务栏图标：所有窗口强制 TOOLWINDOW ====================
+
+test('_ensureNoTaskbar 置 WS_EX_TOOLWINDOW、清 WS_EX_APPWINDOW 且保留其余位', () => {
+  const helperAt = mainTs.indexOf('_ensureNoTaskbar(win:');
+  assert.ok(helperAt >= 0, '必须存在统一任务栏隔离助手');
+  const helperSrc = mainTs.slice(helperAt,
+    mainTs.indexOf('   * 切换 WS_EX_NOACTIVATE', helperAt));
+  assert.match(helperSrc, /WS_EX_TOOLWINDOW\s*=\s*0x00000080/);
+  assert.match(helperSrc, /WS_EX_APPWINDOW\s*=\s*0x00040000/);
+  assert.match(helperSrc, /\(cur \| BigInt\(WS_EX_TOOLWINDOW\)\) & ~BigInt\(WS_EX_APPWINDOW\)/,
+    '置 TOOLWINDOW 同时清 APPWINDOW，保留 TOPMOST/NOACTIVATE/LAYERED');
+  assert.match(helperSrc, /readBigInt64LE\(0\)/, '读原生 HWND');
+});
+
+test('所有窗口 show 后统一隔离任务栏，且注册早于窗口创建', () => {
+  const spikeAt = mainTs.indexOf('const spikeApp = new ClipboardSpikeApp()');
+  const hookAt = mainTs.indexOf("app.on('browser-window-created'", spikeAt);
+  assert.ok(hookAt >= 0, '必须存在全局窗口创建钩子');
+  const readyAt = mainTs.indexOf('app.whenReady()', hookAt);
+  assert.ok(hookAt < readyAt, '钩子必须早于 createWindow() 的调用时机');
+  const hook = mainTs.slice(hookAt, mainTs.indexOf('// JS 层异常快照接线', hookAt));
+  assert.match(hook, /win\.on\('show'/, '在每次 show 后重申');
+  assert.match(hook, /_ensureNoTaskbar\(win\)/, '统一走隔离助手');
+});
+
+test('运行时：EXSTYLE 0x8 → 0x88（TOOLWINDOW 置位、APPWINDOW 清零）', () => {
+  const helperAt = mainTs.indexOf('_ensureNoTaskbar(win:');
+  const helperSrc = mainTs.slice(helperAt,
+    mainTs.indexOf('   * 切换 WS_EX_NOACTIVATE', helperAt));
+  const sigEnd = helperSrc.indexOf('): void {') + '): void {'.length;
+  const body = helperSrc.slice(sigEnd, helperSrc.lastIndexOf('\n  }'))
+    .replace(/\s+as number \| bigint/g, ''); // 剥掉 TS 类型标注供运行时执行
+
+  let written = null;
+  const fakeKoffi = {
+    load: () => ({
+      func: (sig) => sig.includes('GetWindowLongPtrW')
+        ? () => 0x8
+        : (_hwnd, _index, value) => { written = value; },
+    }),
+  };
+  const fakeProcess = { platform: 'win32' };
+  const win = { getNativeWindowHandle: () => Buffer.alloc(8) };
+  const fakeRequire = (id) => {
+    if (id === 'koffi') return fakeKoffi;
+    throw new Error('unexpected require: ' + id);
+  };
+  new Function('require', 'process', 'win', body)(fakeRequire, fakeProcess, win);
+  assert.equal(written, 0x88, '0x8 TOPMOST | 0x80 TOOLWINDOW，且不得带 0x40000 APPWINDOW');
+});
