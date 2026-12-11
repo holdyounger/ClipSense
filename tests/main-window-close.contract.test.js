@@ -145,8 +145,10 @@ test('所有窗口 show 后统一隔离任务栏，且注册早于窗口创建',
   const readyAt = mainTs.indexOf('app.whenReady()', hookAt);
   assert.ok(hookAt < readyAt, '钩子必须早于 createWindow() 的调用时机');
   const hook = mainTs.slice(hookAt, mainTs.indexOf('// JS 层异常快照接线', hookAt));
-  assert.match(hook, /win\.on\('show'/, '在每次 show 后重申');
   assert.match(hook, /_ensureNoTaskbar\(win\)/, '统一走隔离助手');
+  assert.match(hook, /if \(!win\.isDestroyed\(\)\) spikeApp\._ensureNoTaskbar\(win\)/,
+    '创建当下先写一次（隐藏触发条等不常 show 的窗口）');
+  assert.match(hook, /win\.on\('show'/, '在每次 show 后重申');
 });
 
 test('运行时：EXSTYLE 0x8 → 0x88（TOOLWINDOW 置位、APPWINDOW 清零）', () => {

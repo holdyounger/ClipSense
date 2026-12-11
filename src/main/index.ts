@@ -4944,6 +4944,8 @@ const spikeApp = new ClipboardSpikeApp();
 // 托盘菜单/桌宠/提醒窗/更新窗/技能窗等所有后续窗口。
 app.on('browser-window-created', (_e: unknown, win: any) => {
   try {
+    // 创建当下先写一次（部分窗口全程不触发 show，如隐藏触发条宿主）
+    if (!win.isDestroyed()) spikeApp._ensureNoTaskbar(win);
     win.on('show', () => {
       if (win && !win.isDestroyed()) spikeApp._ensureNoTaskbar(win);
     });
