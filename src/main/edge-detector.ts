@@ -58,6 +58,10 @@ interface EdgeMainWindow {
   focus: () => void;
   isFocused: () => boolean;
   setAlwaysOnTop: (flag: boolean, level?: string) => void;
+  /** Z 序置顶（固定态 ding 唤回用；测试桩可缺省） */
+  moveTop?: () => void;
+  /** 只改位置不改尺寸（固定态 ding 唤回用；测试桩可缺省降级到 setBounds） */
+  setPosition?: (x: number, y: number) => void;
   setBounds: (bounds: EdgeRect) => void;
   setMinimumSize: (minWidth: number, minHeight: number) => void;
   setIgnoreMouseEvents: (ignore: boolean, opts?: { forward?: boolean }) => void;
@@ -1267,6 +1271,56 @@ class EdgeDetector {
     }
     if (this.isWindowVisible) this.forceHide();
     else this.forceShow(null, focusOnShow);
+  }
+
+  /**
+   * 固定态 Alt+V「叮一下」唤回（2026-12-11 小M 需求）。
+   * 固定态下面板常驻可见、Alt+V 原走 toggle → forceHide → _hideWindow 被
+   * isPinned 守卫拒绝 → 体感「按了没反应」。改为显式 ding 响应：
+   *   ① 把整窗夹紧回当前 workArea——面板可能拖到贴边/被高 DPI 挤出可视区；
+   *   ② 重申 screen-saver 置顶 + moveTop——被其他程序遮挡时压回最前；
+   *   ③ 通知渲染层播放一次性定位动效（光晕 + 顶栏扫光），帮用户快速找到面板。
+   * 不改固定状态、不夺焦点、不动 isWindowVisible 语义（面板本就可见）。
+   * 只动位置、绝不动宽高：see 下方越界回写的注释（防反复按 Alt+V 窗口膨胀）。
+   */
+  dingFixedPanel(): void {
+    if (!this.isPinned) return;
+    if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
+
+    const current = this.mainWindow.getBounds();
+    const display = screen.getDisplayNearestPoint({ x: current.x, y: current.y });
+    const clamped = EdgeDetector.clampToWorkArea(
+      current.x, current.y, display.workArea, current.width, current.height,
+    );
+    // 越界才回写位置（贴边正常位零几何变更，避免透明窗 DWM 闪烁）。
+    // 2026-12-11 窗口膨胀修复：本分支旧版用 getBounds 读回的 width/height 回写
+    // setBounds——透明可 resize 窗在 Windows 上「读回→写回」会带 DWM 边框补偿，
+    // 反复按 Alt+V（ding）每次膨胀几像素，越按越大。改为纯位置修正 setPosition，
+    // 不传任何宽高，尺寸零变更（正常唤出 forceShow 也是常量尺寸钉死的同一口径）。
+    if (clamped.x !== current.x || clamped.y !== current.y) {
+      const move = this.mainWindow.setPosition;
+      if (typeof move === 'function') {
+        move.call(this.mainWindow, clamped.x, clamped.y);
+      } else {
+        // 测试桩/老版本降级：仍不带尺寸语义——用当前读回值原样回写，仅改 x/y。
+        this.mainWindow.setBounds({
+          x: clamped.x, y: clamped.y, width: current.width, height: current.height,
+        });
+      }
+      this._lastDraggedPos = { x: clamped.x, y: clamped.y };
+      console.log('[EdgeDetector] ding：面板越界 → 拉回工作区', { x: current.x, y: current.y }, '→', clamped);
+    }
+
+    // 置顶重申：同 setPinned 的 screen-saver 级别，moveTop 压回同带最前。
+    const pinnedLevel: string = process.platform === 'win32' ? 'screen-saver' : 'floating';
+    try { this.mainWindow.setAlwaysOnTop(true, pinnedLevel as never); } catch (_) { /* 降级忽略 */ }
+    try { this.mainWindow.moveTop && this.mainWindow.moveTop(); } catch (_) { /* 降级忽略 */ }
+
+    // 渲染层一次性定位动效（webContents 桩缺省时静默降级）。
+    try {
+      this.mainWindow.webContents.send('panel:ding');
+    } catch (_) { /* 销毁竞态静默 */ }
+    console.log('[EdgeDetector] ding：固定态唤回（夹紧 + 置顶 + 动效）');
   }
 
   /**

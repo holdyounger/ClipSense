@@ -45,6 +45,10 @@ const I18N: Record<LangCode, I18nDict> = {
     tagRulesEmpty: '暂无自定义规则，在下方添加',
     menuUpToDate: '当前已是最新版本',
     timesCopied: '此内容已复制 {n} 次',
+    // 手边面板（2026-12-16 场景化命名，原「常用」）
+    frequent: '手边',
+    frequentEmpty: '继续复制粘贴，常用内容会自动来到手边',
+    frequentNoData: '还没有可展示的常用内容',
     expand: '展开',
     collapse: '收起',
     chars: (n: number) => `${n} 字符` as string,
@@ -69,6 +73,8 @@ const I18N: Record<LangCode, I18nDict> = {
     passthroughHint: `已按住 ${UI_ALT_KEY}：鼠标点击将穿透窗口，作用于下层应用`,
     searchPlaceholder: '搜索历史内容... 支持 date:昨天 和 #标签',
     searchBtn: '搜索',
+    searchToggleTitle: '搜索（Ctrl+F）',
+    searchCollapseTitle: '关闭搜索（清空搜索词）',
     statCount: (n: number) => `${n} 项` as string,
     statFiltered: (shown: number, total: number) => `${shown} / ${total} 项` as string,
     // 自动打标签（2026-09-09）：标签名与筛选条文案
@@ -97,6 +103,7 @@ const I18N: Record<LangCode, I18nDict> = {
     tagColor: '颜色值',
     tagAddress: '地址',
     tagIppub: '公网 IP',
+    tagChipFilterHint: (name: string) => `点击按「${name}」筛选（可叠加多级，再点取消）` as string,
     filterAll: '全部',
     filterEntry: '筛选', // 徽标无筛选时的入口语义（2026-12-07 交互层级修正：「全部」无法代表时间/置顶维度）
     // 类型快捷筛选（2026-12-07）：筛选入口文案 + 类型分区 + 空态/提示（spec R1/R2/R9/R10/R12）
@@ -146,6 +153,9 @@ const I18N: Record<LangCode, I18nDict> = {
     tagRulesEmpty: 'No custom rules yet — add one below',
     menuUpToDate: 'Up to date',
     timesCopied: 'Copied {n} times',
+    frequent: 'At Hand',
+    frequentEmpty: 'Keep copying and pasting — your go-to items will surface here',
+    frequentNoData: 'Nothing at hand yet',
     expand: 'Expand',
     collapse: 'Collapse',
     chars: (n: number) => `${n} chars` as string,
@@ -169,6 +179,8 @@ const I18N: Record<LangCode, I18nDict> = {
     passthroughHint: `${UI_ALT_KEY} held: clicks pass through to the window below`,
     searchPlaceholder: 'Search history... date:yesterday, #tag',
     searchBtn: 'Search',
+    searchToggleTitle: 'Search (Ctrl+F)',
+    searchCollapseTitle: 'Close search (clear query)',
     statCount: (n: number) => `${n} items` as string,
     statFiltered: (shown: number, total: number) => `${shown} / ${total} items` as string,
     // Auto tags (2026-09-09): tag names and filter bar labels
@@ -197,6 +209,7 @@ const I18N: Record<LangCode, I18nDict> = {
     tagColor: 'Color',
     tagAddress: 'Address',
     tagIppub: 'Public IP',
+    tagChipFilterHint: (name: string) => `Click to filter by "${name}" (stackable, click again to clear)` as string,
     filterAll: 'All',
     filterEntry: 'Filter', // Badge entry copy when no filter is active (2026-12-07 hierarchy fix)
     // Type quick filter (2026-12-07): entry copy + type section + empty/hint (spec R1/R2/R9/R10/R12)

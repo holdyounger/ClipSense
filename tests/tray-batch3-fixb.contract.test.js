@@ -62,12 +62,12 @@ describe('F3 过时注释改为现状', () => {
     absent(doc, /三处调试 DevTools 任一存活/, '不应再写「三处」');
   });
 
-  test('F3-2 tray-menu.html 文件头：退出唯一入口在菜单层退出行（段条键已移除）', () => {
+  test('F3-2 tray-menu.html 文件头：退出唯一入口在段条键（菜单层退出行已移除）', () => {
     const head = HTML.slice(0, HTML.indexOf('<html'));
-    // 2026-12-10 退出入口唯一化：文件头描述改为「退出唯一入口在菜单层底部退出行」
-    present(head, /退出唯一入口在「菜单」层底部退出行/, '文件头应描述退出唯一入口在菜单层');
-    present(head, /2026-12-10 移除段条退出键/, '文件头应说明段条退出键已移除');
-    absent(head, /退出动作键（11-30 小M：点即退出/, '旧的「段条退出动作键」描述应已删除');
+    // 2026-12-11 退出入口唯一化反转：文件头描述改为「退出入口唯一化到段条键」
+    present(head, /退出入口\s*唯一化到段条键/, '文件头应描述退出入口唯一化到段条键');
+    present(head, /菜单层退出行已移除/, '文件头应说明菜单层退出行已移除');
+    absent(head, /退出唯一入口在「菜单」层底部退出行/, '旧的「菜单层退出行唯一入口」描述应已删除');
   });
 });
 
@@ -121,14 +121,16 @@ describe('F7 返回行「← 回到哪一层」（实现特征守卫）', () => 
 });
 
 describe('F10 核对项（应为已修 / 零残留）', () => {
-  test('F10-1 退出入口唯一化：段条无退出键，菜单层退出行走就地确认', () => {
-    // 2026-12-10：F10 原守卫「退出键 mouseenter 清预览」针对已删除的段条动作键。
-    // 设计改为退出唯一入口在菜单层退出行，守卫点退出行走就地确认条即可。
+  test('F10-1 退出入口唯一化：段条键为唯一入口，mouseenter 清预览、confirm 临时行自包含', () => {
+    // 2026-12-11 反转：段条退出键恢复为唯一入口，F10 原守卫「退出键 mouseenter 清预览」重新适用。
     const code = HTML.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-    assert.doesNotMatch(code, /'tm-exit'/, '段条不得再有退出键构建');
-    assert.match(code, /function appendExit\(el\)/, '菜单层退出行须保留');
-    assert.match(code, /showRowConfirm\(row, n, Array\.prototype\.slice\.call\(row\.children\)\)/,
-      '退出行点击须走就地确认条');
+    assert.match(code, /className = 'tm-exit'/, '段条退出键须存在');
+    assert.doesNotMatch(code, /function appendExit\(el\)/, '菜单层退出行须移除');
+    const exitAt = code.indexOf("b.className = 'tm-exit'");
+    const block = code.slice(exitAt, code.indexOf('seg.appendChild(b);', exitAt));
+    assert.match(block, /mouseenter[\s\S]{0,500}if \(previewKey\) \{[\s\S]{0,80}previewKey = null;\s*select\(pinnedKey, false\);\s*syncSegStates\(\);/,
+      '移入退出键清预览并回弹（有预览层才重绘）');
+    assert.match(block, /tempRow[\s\S]{0,300}showRowConfirm\(tempRow/, 'confirm 走临时行就地确认条');
   });
 
   test('F10-2 全文件无对 HTMLCollection 直接 forEach 的写法', () => {

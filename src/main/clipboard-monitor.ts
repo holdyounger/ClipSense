@@ -26,6 +26,16 @@ const { clipboard, nativeImage } = require('electron') as {
   nativeImage: ElectronNativeImageModule;
 };
 const crypto = require('crypto');
+// 习惯常用面板纯函数（2026-12-16）：零依赖 IIFE 模块，require 直取 api 对象
+const Frecency = require('../common/frecency') as {
+  scoreFrecency: (item: unknown, now: number, halfLifeDays?: number, recency?: { bonus?: number; halfLifeMs?: number; windowMs?: number } | null) => number;
+  rankFrequent: <T>(items: T[], now: number, limit?: number, halfLifeDays?: number, recency?: { bonus?: number; halfLifeMs?: number; windowMs?: number } | null) => T[];
+  migrateUsage: <T extends { usage?: unknown; count?: number; timestamp?: number }>(items: T[]) => { items: T[]; migrated: number };
+  DEFAULT_LIMIT: number;
+  RECENCY_BONUS: number;
+  RECENCY_HALF_LIFE_MS: number;
+  RECENCY_WINDOW_MS: number;
+};
 
 // ==================== TS 类型（第五批 #2，2026-10-10） ====================
 /** electron clipboard 子集（本模块用到的面） */
@@ -129,7 +139,17 @@ interface MonitorHistoryItem {
   path?: string;
   html?: string;
   plainText?: string;
+  /** 习惯统计（2026-12-16 习惯常用面板）：copy=复制次数 / paste=从面板主动粘贴次数 +
+   *  两个最近使用时间。随加密主 JSON 落盘；老数据由 _migrateUsage 从 count/timestamp 迁移。 */
+  usage?: UsageStat;
+  /** 用户备注（2026-12-16 手边面板）：挂条目、全视图可见，随加密主 JSON 落盘 */
+  note?: string;
+  /** 软删除时间（2026-12-16 回收站）：仅回收站条目带此字段，主历史不含 */
+  trashedAt?: number;
 }
+
+/** 条目级习惯统计（2026-12-16，与 src/common/frecency.ts 的 FrecencyUsage 同形） */
+interface UsageStat { copy: number; paste: number; lastCopyAt: number; lastPasteAt: number }
 
 /** 标签来源项（2026-12-02 标签适配 P0） */
 type TagMetaEntry = { source: 'rule' | 'semantic'; score?: number };
@@ -275,6 +295,9 @@ interface MonitorCustomRule {
 interface MonitorStorageLike {
   save?: (history: MonitorHistoryItem[]) => void;
   load?: () => MonitorHistoryItem[];
+  /** 回收站独立存取（2026-12-16）：与主历史分离，图片 dataUrl 内嵌 */
+  saveTrash?: (trash: MonitorHistoryItem[]) => void;
+  loadTrash?: () => MonitorHistoryItem[];
   getTagSchemaVersion?: () => number;
   setTagSchemaVersion?: (version: number) => void;
 }
@@ -320,6 +343,11 @@ class ClipboardMonitor {
   _lastClipSeq = -1;
   intervalId: NodeJS.Timeout | null;
   storage: MonitorStorageLike | null;
+  /** 回收站（2026-12-16）：软删除条目独立存放，主 history 保持纯净；独立文件落盘 */
+  trash: MonitorHistoryItem[];
+  /** 回收站容量上限（2026-12-16）：超出淘汰最旧；30 天过期在加载时清理 */
+  static readonly TRASH_LIMIT = 100;
+  static readonly TRASH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
   _tagOptions: TagOptionsLike | null;
   _customRules: MonitorCustomRule[] | null = null;
   _onPersist: (() => void) | null;
@@ -332,6 +360,8 @@ class ClipboardMonitor {
     this.maxHistory = options.maxHistory || 100;
     /** 历史记录数组（新→旧） */
     this.history = [];
+    /** 回收站（新→旧，2026-12-16）：软删除条目，独立文件落盘 */
+    this.trash = [];
     /** 上次剪贴板内容 hash（用于去重比对） */
     this._lastHash = null;
     /** 内容去重 Set（hash），防止同一内容重复归档 */
@@ -658,7 +688,7 @@ class ClipboardMonitor {
     this.history.unshift(item);
     if (this.history.length > this.maxHistory) {
       // FR5（2026-11-11）：LRU 裁剪跳过置顶条目（纯函数收敛于 pin-utils）
-      this.history = trimWithPinned(this.history, this.maxHistory);
+      this.history = this._trimHistoryWithTrash();
     }
 
     this._persist();
@@ -690,9 +720,17 @@ class ClipboardMonitor {
     });
     if (idx === -1) return { changed: false, item: null };
     const item = this.history[idx];
-    item.timestamp = Date.now();
+    const now = Date.now();
+    item.timestamp = now;
     // 重复内容计数（2026-09-17）：同一内容再次被复制 → 次数 +1（旧数据无字段从 1 起算）
     item.count = (item.count || 1) + 1;
+    // 习惯统计同步（2026-12-16）：复制 +1、刷新 lastCopyAt；迁移前的老条目就地补 usage
+    if (!item.usage) {
+      item.usage = { copy: item.count, paste: 0, lastCopyAt: now, lastPasteAt: 0 };
+    } else {
+      item.usage.copy = (item.usage.copy || 0) + 1;
+      item.usage.lastCopyAt = now;
+    }
     if (idx > 0) {
       this.history.splice(idx, 1);
       this.history.unshift(item);
@@ -724,10 +762,13 @@ class ClipboardMonitor {
    * @returns {Object|null}
    */
   _buildItem(result: ClipboardReadResult): MonitorHistoryItem | null {
+    const now = Date.now();
     const base = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      timestamp: Date.now(),
+      id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+      timestamp: now,
       count: 1, // 重复复制计数（_bumpExisting 递增；渲染层 ≥2 才显示）
+      // 习惯统计初始化（2026-12-16）：新条目 copy=1 / paste=0，两个时间戳记录本次复制
+      usage: { copy: 1, paste: 0, lastCopyAt: now, lastPasteAt: 0 } as UsageStat,
     };
 
     switch (result.kind) {
@@ -1104,7 +1145,7 @@ class ClipboardMonitor {
     this.history.unshift(item);
     if (this.history.length > this.maxHistory) {
       // 与 tick 写入路径同口径：置顶条目与待办条目受 trimWithPinned 保护
-      this.history = trimWithPinned(this.history, this.maxHistory);
+      this.history = this._trimHistoryWithTrash();
     }
     this._persist();
     return item;
@@ -1305,12 +1346,181 @@ class ClipboardMonitor {
     return this.history;
   }
 
+  // ========== 习惯常用面板（2026-12-16） ==========
+
   /**
-   * 删除单条
+   * 启动迁移：旧条目 count/timestamp → usage（幂等，字段本身即标记）。
+   * 在 loadFromStorage 的迁移链末尾调用；有变更时由调用方或此处统一落盘一次。
+   * @returns 迁移的条目数
+   */
+  _migrateUsage(): number {
+    const r = Frecency.migrateUsage(this.history);
+    if (r.migrated > 0) {
+      this.history = r.items as MonitorHistoryItem[];
+      this._persist();
+      console.log(`[Monitor] 习惯统计迁移 ${r.migrated} 条（count/timestamp → usage）`);
+    }
+    return r.migrated;
+  }
+
+  /**
+   * 粘贴成功埋点（2026-12-16）：对指定条目 usage.paste+1、刷新 lastPasteAt。
+   * 由 index.ts 的 simulate-input 成功分支调用（失败不调——沿用 stats 成功回调语义）。
+   * 写盘 300ms 合并，避免连续粘贴反复加密全量 JSON。
+   */
+  recordPaste(id: string): boolean {
+    const item = this.history.find((h) => h.id === id);
+    if (!item) return false;
+    const now = Date.now();
+    if (!item.usage) {
+      item.usage = { copy: item.count || 1, paste: 0, lastCopyAt: item.timestamp || now, lastPasteAt: 0 };
+    }
+    item.usage.paste = (item.usage.paste || 0) + 1;
+    item.usage.lastPasteAt = now;
+    this._scheduleUsagePersist();
+    return true;
+  }
+
+  /** usage 埋点写盘合并（300ms 防抖；失败静默，不阻断粘贴主流程） */
+  private _usagePersistTimer: ReturnType<typeof setTimeout> | null = null;
+  private _scheduleUsagePersist(): void {
+    if (this._usagePersistTimer) clearTimeout(this._usagePersistTimer);
+    this._usagePersistTimer = setTimeout(() => {
+      this._usagePersistTimer = null;
+      try { this._persist(); } catch (_) { /* 统计写盘失败静默 */ }
+    }, 300);
+  }
+
+  /** 敏感标签集合（2026-12-16 D4-a）：这些条目默认不进常用面板，对齐 EcoPaste secrets 跳过先例 */
+  private static readonly SENSITIVE_TAGS = ['sensitive', 'otp', 'urlcred', 'bankcard', 'idcard', 'tracking', 'phone'];
+
+  /**
+   * 常用面板候选择优（2026-12-16）：过滤敏感/manual 条目 → frecency 打分 → Top limit 候选。
+   * 纯数据层，不含语义向量；语义聚类由主进程 IPC 层补做（semanticEngine 在 index.ts 已接入）。
+   * @param limit 候选上限（默认 50，供后续 embed + 聚类并取 Top N）
+   */
+  rankFrequentCandidates(
+    limit = 50,
+    halfLifeDays?: number,
+    recency?: { bonus?: number; halfLifeMs?: number; windowMs?: number } | null
+  ): MonitorHistoryItem[] {
+    const safe = this.history.filter((item) => {
+      if (isManualItem(item)) return false;
+      const tags = Array.isArray(item.tags) ? item.tags : [];
+      return !tags.some((t) => ClipboardMonitor.SENSITIVE_TAGS.indexOf(t) !== -1);
+    });
+    return Frecency.rankFrequent(safe, Date.now(), limit, halfLifeDays, recency);
+  }
+
+  /** 全库粘贴总数（冷启动判定：=0 表示新用户尚未从面板粘贴过） */
+  totalPasteCount(): number {
+    return this.history.reduce((sum, h) => sum + (h.usage && h.usage.paste ? h.usage.paste : 0), 0);
+  }
+
+  /**
+   * 删除单条（2026-12-16 回收站）：软删除——从主历史移出，打 trashedAt 后送入回收站。
+   * 手动待办宿主条目（origin:'manual'）也走此路径进回收站（与 clear 的保护口径不同：
+   * clear 是批量清空需保护待办，单条删除是用户明确意图，允许删除但可恢复）。
    */
   remove(id: string): void {
-    this.history = this.history.filter(h => h.id !== id);
+    const target = this.history.find((h) => h.id === id);
+    if (!target) return;
+    this.history = this.history.filter((h) => h.id !== id);
+    this._rebuildSeenHashes(); // 删除后重建去重集合：该内容下次复制应能重新归档
+    this._trashItems([{ ...target, trashedAt: Date.now() }]);
     this._persist();
+  }
+
+  /**
+   * 批量送入回收站（2026-12-16）：去重 + 打时间 + 容量裁剪。供 remove 与 LRU 裁剪共用。
+   */
+  private _trashItems(items: MonitorHistoryItem[]): void {
+    if (!items.length) return;
+    const now = Date.now();
+    const stamped: MonitorHistoryItem[] = items.map((it) => ({ ...it, trashedAt: now }));
+    const existing = new Set(this.trash.map((t) => t.id));
+    const fresh = stamped.filter((it) => !existing.has(it.id));
+    this.trash = fresh.concat(this.trash).slice(0, ClipboardMonitor.TRASH_LIMIT);
+  }
+
+  /**
+   * 容量裁剪 + 回收站（2026-12-16）：受保护条目（置顶/待办）豁免，被裁的普通条目
+   * 送入回收站（用户选「手动删除 + 自动裁剪」进回收站）。返回裁剪后的历史。
+   */
+  private _trimHistoryWithTrash(): MonitorHistoryItem[] {
+    if (this.history.length <= this.maxHistory) return this.history;
+    const kept = trimWithPinned(this.history, this.maxHistory);
+    if (kept.length < this.history.length) {
+      const keptIds = new Set(kept.map((it) => it.id));
+      const removed = this.history.filter((it) => !keptIds.has(it.id));
+      this._trashItems(removed);
+    }
+    return kept;
+  }
+
+  /**
+   * 回收站列表（2026-12-16）：新→旧，调用方（IPC）负责图片缩略图瘦身。
+   */
+  getTrash(): MonitorHistoryItem[] {
+    return this.trash;
+  }
+
+  /**
+   * 恢复回收站条目（2026-12-16）：从回收站移出，清 trashedAt，插回主历史头部，
+   * 重建去重集合（恢复的内容下次复制不应重复归档）。主历史超限时用受保护裁剪。
+   */
+  restoreTrash(id: string): boolean {
+    const idx = this.trash.findIndex((t) => t.id === id);
+    if (idx < 0) return false;
+    const item = this.trash[idx];
+    this.trash = this.trash.filter((t) => t.id !== id);
+    const { trashedAt: _dropped, ...rest } = item;
+    this.history.unshift(rest as MonitorHistoryItem);
+    const src = this._hashSourceOfItem(rest as MonitorHistoryItem);
+    if (src !== undefined && src !== null && src !== '') this._seenHashes.add(this._hash(src));
+    if (this.history.length > this.maxHistory) {
+      this.history = this._trimHistoryWithTrash();
+    }
+    this._persist();
+    return true;
+  }
+
+  /**
+   * 永久删除回收站单条（2026-12-16）：不可恢复。
+   */
+  purgeTrash(id: string): boolean {
+    const before = this.trash.length;
+    this.trash = this.trash.filter((t) => t.id !== id);
+    if (this.trash.length === before) return false;
+    this._persist();
+    return true;
+  }
+
+  /**
+   * 清空回收站（2026-12-16）：不可恢复。
+   */
+  clearTrash(): number {
+    const n = this.trash.length;
+    this.trash = [];
+    if (n > 0) this._persist();
+    return n;
+  }
+
+  /**
+   * 设置条目备注（2026-12-16 手边面板）：空串/null 视为清除。主历史与回收站都查。
+   */
+  setNote(id: string, note: string | null): boolean {
+    const apply = (items: MonitorHistoryItem[]): boolean => {
+      const it = items.find((h) => h.id === id);
+      if (!it) return false;
+      if (note === null || note === '') delete it.note;
+      else it.note = String(note).slice(0, 500);
+      return true;
+    };
+    const inHistory = apply(this.history);
+    const inTrash = apply(this.trash);
+    if (inHistory || inTrash) this._persist();
+    return inHistory || inTrash;
   }
 
   /**
@@ -1436,6 +1646,14 @@ class ClipboardMonitor {
         console.error(`[Monitor] 持久化失败: ${(err as Error).message}`);
       }
     }
+    // 回收站（2026-12-16）：与主历史同批次落盘，独立文件；失败静默不阻断主历史
+    if (this.storage && typeof this.storage.saveTrash === 'function') {
+      try {
+        this.storage.saveTrash(this.trash);
+      } catch (err) {
+        console.error(`[Monitor] 回收站持久化失败: ${(err as Error).message}`);
+      }
+    }
   }
 
   /**
@@ -1459,6 +1677,27 @@ class ClipboardMonitor {
       // 回填（2026-12-04 空条目修复）：存量 rich-text 条目缺可见文案（修复前「仅 HTML」入库的空条目）
       // → 从 html 补齐；只补不删，提不出内容的条目原样保留（由用户手动删除）
       this._backfillRichText();
+      // 迁移（2026-12-16 习惯常用面板）：旧条目 count/timestamp → usage（幂等，字段即标记）
+      this._migrateUsage();
+      // 回收站（2026-12-16）：独立文件加载 + 30 天过期清理 + 容量裁剪。
+      // 首次升级无文件 → 空数组；清理后若条目减少则回写一次落盘。
+      try {
+        if (this.storage && typeof this.storage.loadTrash === 'function') {
+          const raw = this.storage.loadTrash();
+          const now = Date.now();
+          const fresh = (Array.isArray(raw) ? raw : []).filter(
+            (it) => typeof it.trashedAt === 'number' && now - it.trashedAt <= ClipboardMonitor.TRASH_TTL_MS
+          ).slice(0, ClipboardMonitor.TRASH_LIMIT);
+          const changed = fresh.length !== raw.length;
+          this.trash = fresh as MonitorHistoryItem[];
+          if (changed && this.storage && typeof this.storage.saveTrash === 'function') {
+            this.storage.saveTrash(this.trash);
+          }
+        }
+      } catch (err) {
+        console.warn(`[Monitor] 回收站加载失败，置空: ${(err as Error).message}`);
+        this.trash = [];
+      }
       // 重建去重集合：恢复的条目不应在下次复制时被重复归档
       this._seenHashes = new Set();
       for (const item of this.history) {
@@ -1652,7 +1891,7 @@ class ClipboardMonitor {
     this.maxHistory = max;
     if (this.history.length > this.maxHistory) {
       // 与写入路径（tick 486）同口径：固定条目受 PIN_LIMIT 保护，裸 slice 会误删置顶项。
-      const trimmed = trimWithPinned(this.history, this.maxHistory);
+      const trimmed = this._trimHistoryWithTrash();
       if (trimmed.length !== this.history.length || trimmed.some((it, i) => it !== this.history[i])) {
         this.history = trimmed;
         this._persist();

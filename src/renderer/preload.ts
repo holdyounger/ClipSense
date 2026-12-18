@@ -114,6 +114,18 @@ const clipboardAPI = {
   // ========== 历史 ==========
   getHistory: (): Promise<PreloadHistoryItem[]> =>
     ipcRenderer.invoke('get-history') as Promise<PreloadHistoryItem[]>,
+  /** 习惯常用面板（2026-12-16）：常贴 Top-N + 语义簇 + 冷启动标记 */
+  getFrequent: (): Promise<{
+    items: PreloadHistoryItem[];
+    groups: Array<{ repId: string; memberIds: string[]; size: number }>;
+    coldStart: boolean;
+    semantic: boolean;
+  }> => ipcRenderer.invoke('get-frequent') as Promise<{
+    items: PreloadHistoryItem[];
+    groups: Array<{ repId: string; memberIds: string[]; size: number }>;
+    coldStart: boolean;
+    semantic: boolean;
+  }>,
   copyItem: (id: string): Promise<IpcResult> =>
     ipcRenderer.invoke('copy-item', id) as Promise<IpcResult>,
   copyItemPath: (id: string): Promise<IpcResult> =>
@@ -146,6 +158,17 @@ const clipboardAPI = {
     ipcRenderer.invoke('open-external', url) as Promise<IpcResult | null>,
   removeItem: (id: string): Promise<unknown> =>
     ipcRenderer.invoke('remove-item', id),
+  // ===== 回收站 + 备注（2026-12-16 手边面板）=====
+  getTrash: (): Promise<PreloadHistoryItem[]> =>
+    ipcRenderer.invoke('get-trash') as Promise<PreloadHistoryItem[]>,
+  restoreTrash: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke('restore-trash', id) as Promise<boolean>,
+  purgeTrash: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke('purge-trash', id) as Promise<boolean>,
+  clearTrash: (): Promise<number> =>
+    ipcRenderer.invoke('clear-trash') as Promise<number>,
+  setItemNote: (id: string, note: string | null): Promise<boolean> =>
+    ipcRenderer.invoke('set-item-note', id, note) as Promise<boolean>,
   // ========== 剪贴板转 Todo（2026-12-01 D2） ==========
   setItemTodo: (id: string, todo: unknown): Promise<IpcResult> =>
     ipcRenderer.invoke('set-item-todo', id, todo) as Promise<IpcResult>,
@@ -199,6 +222,14 @@ const clipboardAPI = {
   // 窗口可见性权威信号（2026-09-30）：backgroundThrottling:false 下 visibilityState 失灵
   onWindowVisibility: (callback: (visible: boolean) => void): void =>
     subscribe<boolean>('window:visibility', callback),
+  // 固定态 Alt+V「叮」唤回（2026-12-11）：主进程定位后置顶完成后推送，
+  // 渲染层播放一次性边框脉冲动效，帮用户快速找到被遮挡/贴边的面板。
+  onPanelDing: (callback: () => void): void =>
+    subscribe<undefined>('panel:ding', callback),
+  // 视图切换快捷键（2026-12-16 修复）：主进程全局快捷键 Ctrl+1/2/3/4 命中后推送，
+  // 渲染层调 switchPanel——全局快捷键不依赖面板焦点，绕开 WS_EX_NOACTIVATE 收不到 keydown 的限制。
+  onViewShortcut: (callback: (payload: { index: number }) => void): void =>
+    subscribe<{ index: number }>('view:shortcut', callback),
   // 修饰键（Alt）按住穿透（2026-10-13）：主进程 GetAsyncKeyState 状态机确认后推送；
   // 渲染层仅做视觉反馈（body.mod-pass + hint 文案），逻辑权威在主进程
   onModifierPassthrough: (callback: (active: boolean) => void): void =>

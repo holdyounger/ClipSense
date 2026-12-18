@@ -46,6 +46,8 @@ pet-render-log.txt
 src/renderer/pet-hunyuan-opt.glb
 pet-moves/*.webm.before-*
 src/renderer/pet-moves/*.before*
+# AI 图标源图（生成中间物；产物 app-icon.png / build/icon.icns 已跟踪）
+.icon-gen/
 diag-stage*.js
 .openclaw
 .wiscode

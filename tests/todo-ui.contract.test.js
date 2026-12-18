@@ -92,7 +92,8 @@ describe('渲染层接线', () => {
   });
 
   test('todo 控件双击不误触「双击粘贴」主手势', () => {
-    assert.match(rendererTs, /closest\('\[data-todo-add\], \[data-todo-ignore\], \[data-todo-check\], \.auto-todo-hint, \.manual-todo-btn, \.todo-sensitive-confirm'\)/);
+    // 2026-12-16 追加 data-note-btn / data-restore-btn 两个排除项（备注编辑/回收站恢复按钮）
+    assert.match(rendererTs, /closest\('\[data-todo-add\], \[data-todo-ignore\], \[data-todo-check\], \.auto-todo-hint, \.manual-todo-btn, \.todo-sensitive-confirm, \[data-note-btn\], \[data-restore-btn\]'\)/);
   });
 
   test('双入口：自动识别徽标/询问条 + actions 区手动按钮并存', () => {

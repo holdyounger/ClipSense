@@ -625,12 +625,9 @@ describe('B3-S 静态守卫', () => {
     h.api.select('__rest__', true);
     assert.strictEqual(rowByLabel(h.api.view, '危险动作').classList.contains('danger'), true, 'danger 节点行加 class');
     assert.strictEqual(rowByLabel(h.api.view, '普通动作').classList.contains('danger'), false, '普通行不加');
-    // 菜单层退出行同口径
-    const e = loadTray();
-    e.api.render({ items: [{ label: '退出', action: 'act_quit', danger: true }], pinned: 0.6, passthrough: 0.5 });
-    const exitRow = kidsOf(e.api.view).find((c) => c._classes.has('item') && kidsOf(c).some((x) => x.textContent === '退出'));
-    assert.ok(exitRow, '菜单层应渲染退出行');
-    assert.strictEqual(exitRow.classList.contains('danger'), true, '退出行同样接 danger 钩子');
+    // 退出入口唯一化（2026-12-11）：退出改为段条键、菜单层不再渲染退出行；
+    // 退出键的红色由 .tm-exit:hover 的 var(--danger) 表达，不再走 .item.danger 行钩子。
+    present(/\.tm-seg button\.tm-exit:hover\s*\{[^}]*var\(--danger\)/, '退出键 hover 用危险色');
   });
 
   test('E：.item.disabled 半透明不可点，hover 背景透明', () => {

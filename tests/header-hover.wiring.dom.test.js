@@ -1030,7 +1030,7 @@ describe('L. Alt 穿透提示：欢迎页双路径展示与一次性标记', () 
 
 // ==================== M. 头部紧凑 B 方案交互（2026-12-01） ====================
 describe('M. 折叠搜索 / 筛选浮层 DOM 行为', () => {
-  test('M1 点 ⌕ 展开搜索（class 驱动）+ 聚焦；点 ✕ 收起但保留词', async () => {
+  test('M1 点 ⌕ 展开搜索（class 驱动）+ 聚焦；点 ✕ 收起并清空词', async () => {
     const h = loadWiring();
     await h.settle();
     const cmdRow = h.document.getElementById('cmdRow');
@@ -1049,8 +1049,7 @@ describe('M. 折叠搜索 / 筛选浮层 DOM 行为', () => {
     collapse.dispatch('click', { target: collapse });
     await flushAsync();
     assert.equal(cmdRow.classList.contains('search-expanded'), false, '点 ✕ 收起');
-    assert.equal(input.value, 'alpha', '收起保留词');
-    assert.equal(toggle.classList.contains('has-query'), true, '⌕ 小圆点常驻');
+    assert.equal(input.value, '', '点 ✕ 收起即清空输入');
   });
 
   test('M2 筛选触发器 toggle 浮层；浮层内 chips 已渲染', async () => {

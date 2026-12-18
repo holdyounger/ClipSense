@@ -5,6 +5,79 @@
 > [GitHub Releases](https://github.com/holdyounger/ClipSense/releases)。
 
 ---
+## v1.0.29（2026-12-18）—— 手边面板、视图快捷键与备注/回收站交互修复批次
+
+本期汇总 12-14 以来全部未发布改动：应用与托盘图标统一为「C 字母」品牌徽标；新增手边（习惯常用）面板（frecency 排序 + 条目近因加权）、备注编辑应用内浮层与回收站；补齐视图切换快捷键；并修复不夺焦面板下原生模态框失效导致的备注按钮点击不生效问题。
+
+- **图标**：应用/托盘图标统一为紫底渐变白 C 品牌徽标，替换原「卡通剪贴板小人」；新增 `scripts/gen-app-icon.py` 抠白底生成多尺寸图标，停用脚本 `create-cartoon-logo.py` 删除。
+- **手边面板**：新增习惯常用视图与 frecency 排序；刚复制条目走近因加权（`score += 12×0.5^(age/3min)`，15min 窗口内封顶 12 分），250ms 防抖在历史更新与窗口重显时刷新，仅停留手边视图时预取；候选层已挡住 otp/sensitive 等 7 类敏感条目。
+- **备注与回收站**：手边面板改名/备注/回收站三件套；备注按钮改走应用内浮层（`window.prompt` 在 `WS_EX_NOACTIVATE` 面板下弹不出），走 `setDialogOverlayActive → focusSearch → 聚焦 → blurSearch` 生命周期；回收站永久删除确认改走同款浮层，renderer 不再有原生 prompt/confirm。
+- **视图快捷键**：`Ctrl/⌘+1/2/3/4` 直达四视图、`Ctrl/⌘+Tab` 循环切换；因面板不夺焦改走主进程 `globalShortcut` + IPC 推送到渲染层 `switchPanel`，保留输入框/弹窗/lightbox/IME 等排除规则。
+- **测试**：全量 2063/2063 通过（tag-utils 性能冒烟在全量并发下偶发抖动，单跑全绿）。
+- **实机待验证**：备注浮层键盘输入与 Enter/Esc、回收站删除确认、刚复制条目在手边的即时可见性、Windows/macOS 视图快捷键实际响应与热键冲突。
+
+---
+## 备注按钮点击不生效修复（2026-12-17）
+
+- **问题**：点 `+备注` / 📝 chip 无反应。根因不是点击链路——`window.prompt()` 原生模态框在面板 `WS_EX_NOACTIVATE` 不夺焦窗口里弹不出/被吞（列表内点击故意跳过 `focusSearch` 以保双击粘贴焦点）。CHANGELOG 原就标注备注交互「实机待验证」，实现起未真机验证；回收站 `window.confirm()` 同款隐患。
+- **应用内浮层（用户拍板方案 B）**：`index.html` 加 `#noteDialogOverlay`（备注编辑 textarea）与 `#confirmDialogOverlay`（通用确认，danger 红按钮）；`main.ts` 的 `openNoteDialog` 走 `setDialogOverlayActive(true)` 挂起自动隐藏 → `await focusSearch()` 临时夺焦 → 聚焦输入框（对齐 openSearch 时序），关闭时 `blurSearch()` 恢复不夺焦（避开 BUG1 倒计时卡死）。Enter 保存 / Esc 取消 / 点遮罩关闭；保存走 `setItemNote` 后就地更新三数据源重绘。
+- **顺带根治**：回收站永久删除的 `window.confirm` 改走同款确认浮层；renderer `main.ts` 不再出现任何 `window.prompt/confirm`。
+- **测试**：新增 `tests/note-dialog.dom.test.js`（9 项：打开/保存/清空/取消/遮罩/Esc/失败/确认浮层/静态守卫）；全量 2063（`tag-utils` 性能冒烟全量并发偶发抖动，单跑全绿）。
+- **归档**：`archive/习惯常用面板-2026-12-16/需求文档/迭代-备注浮层修复-2026-12-17.md`。
+- **实机待验证**：真机备注浮层弹出与键盘输入、Enter/Esc、回收站永久删除确认。
+- **经验**：不夺焦面板禁用一切原生模态框，需输入的交互一律走同窗口 overlay + focusSearch + blurSearch。
+
+---
+## 手边视图近因加权（2026-12-17）
+
+- **问题**：刚复制的项目是当下最强意图信号，但原 frecency 里 `paste=0` 时 copy 权重压到 0.3（治验证码霸榜），单次复制得分仅 0.3 进不了 Top-12；且手边列表只在「切进视图时」拉一次，停留手边复制时列表不刷新——必须切回剪贴板才看得到。
+- **近因加权（用户拍板方案 B）**：`frecency.ts` 新增可选 `recency` 参数（默认关闭、旧调用零回归），`score += 12 × 0.5^(age/3min)`，仅最近 15 分钟内生效、封顶 12 分。刚复制项得分 `0.3 → ≈12.3` 进前列，但真·高频常用项（48+ 分）仍居首，习惯榜不被颠覆。
+- **为何安全**：候选过滤层已把 otp/sensitive/银行卡等 7 类敏感条目挡在榜单外，验证码霸榜元凶进不了候选；再加 15min 窗口 + 3min 半衰期 + 12 分封顶三道兜底。
+- **刷新链路**：`loadFrequent` 加拉取序号防撞（旧回包丢弃）；新增 250ms 防抖刷新，`onHistoryUpdated`（新复制实时反映）与窗口重显（隐藏期复制的条目）两条路径都触发，仅停留手边视图时预取。
+- **测试**：新增 `tests/frecency-recency.test.js`（11 项）/ `tests/frequent-recency.wiring.test.js`（5 项静态守卫）；全量 **2041/2041** 通过。
+- **归档**：`archive/习惯常用面板-2026-12-16/需求文档/迭代-手边近因加权-2026-12-17.md`。
+- **实机待验证**：Alt+V 唤出手边时刚复制条目的即时可见性、后台复制的窗口重显刷新时机。
+
+---
+## 视图切换快捷键（2026-12-16，含实机失效修复）
+
+- **快捷切换四视图**：`Ctrl/⌘+1/2/3/4` 直达剪贴板/待办/手边/回收站；`Ctrl/⌘+Tab` 循环下一个、`Ctrl/⌘+Shift+Tab` 上一个（后者面板持焦时生效）；复用 `switchPanel` 保留左右滑动转场与幂等。hover 胶囊状态点显示 `Ctrl+N`（Mac 为 `⌘N`）+ 视图名。
+- **实机失效修复（关键）**：初版走渲染层 document keydown，实机反馈「Alt+V 唤出面板后切视图快捷键不生效」——根因是面板 `WS_EX_NOACTIVATE` 不夺焦，Alt+V 唤出后渲染层实际收不到 keydown。改为**主进程全局注册 + IPC 推送**的可靠路径：`globalShortcut.register('Ctrl/⌘+N')` → `webContents.send('view:shortcut', {index})` → preload `onViewShortcut` → 渲染层 `switchPanel`。平台修饰键 Windows/Linux=Ctrl、macOS=Command，与状态点提示一致。
+- **用户拍板**：组合键沿用 Ctrl/⌘+1/2/3/4（浏览器切标签冲突已知、用户接受）；隐藏时按键被吞但不动作（`isWindowVisible` 守卫先于推送），不打扰前台。渲染层 keydown 保留为 Tab 循环兜底，switchPanel 幂等保证双触发安全。
+- **排除规则（渲染层兜底）**：输入框/可编辑区持焦、待办确认弹窗打开、lightbox 活跃、IME 组合态、Alt 组合、Shift+数字均不触发；命中 `preventDefault`。
+- **README**：精简重写为 82 行（功能/易用性/美观/桌宠四主线），演示视频引用已移除。
+- **测试**：`tests/view-shortcut.dom.test.js`（28 项：数字直达/key 回退/preventDefault/Tab 双向循环/6 类排除规则/Mac ⌘/状态点提示/主进程全局注册与 IPC 推送契约/越界防护/静态守卫），全量 **2025** 项（tag-utils 性能冒烟与两个时间敏感用例在全量并发时偶发抖动，单跑全绿）。
+- **实机待验证**：Windows 真机全局 Ctrl+1/2/3/4 的实际响应、与其他应用热键冲突情况、macOS ⌘ 组合（当前为编译 + DOM 桩测试层验证，实机失效已据此修复路径重做）。
+
+---
+## 手边面板改名 + 备注 + 回收站（2026-12-16）
+
+- **改名「常用」→「手边」**：采用场景化命名替代直译（英文 At Hand），显示层全链路更新（胶囊 label / i18n 中英 / 提示文案），内部 id `frequent` 保留避免 IPC/CSS/测试大面积返工。
+- **条目备注（挂条目、全视图可见）**：`StorageItem` / `MonitorHistoryItem` / `ClipboardItem` 加 `note` 字段，随加密主 JSON 落盘；列表 meta 行显示 📝 chip（截断 24 字），无备注时显示「+备注」入口，原生 prompt 编辑（空串清除、上限 500 字），回收站视图只读。
+- **回收站（胶囊第四视图）**：软删除——`remove(id)` 从主历史移出并打 `trashedAt` 进回收站（去重集合重建）；**手动删除 + LRU 自动裁剪**两类条目都进（用户拍板），置顶/待办受裁剪豁免。独立加密文件 `clipboard-trash.json`（图片 dataUrl 内嵌，不碰主历史图片抽离链路），恢复时写回主历史由 save 重新抽离。
+- **回收站交互**：30 天过期启动清理 + 100 条容量上限（超出淘汰最旧）；视图内「恢复」（回主历史）、「永久删除」（二次确认）、清空；隐藏筛选条、不接分页。删除从不可逆变为可恢复。
+- **IPC**：新增 `get-trash` / `restore-trash` / `purge-trash` / `clear-trash` / `set-item-note`，preload + Window 契约同步。
+- **测试**：新增 `tests/trash-note.behavior.test.js`（9 项：软删除/恢复/永久删除/LRU 进回收站/置顶待办豁免/容量上限/30 天过期/备注写入清除/恢复保留备注）；适配视图守卫（四视图）与双击排除列表；全量 **1997** 项（tag-utils 性能冒烟偶发 CPU 争用抖动，单跑全绿）。
+- **实机待验证**：Windows 真机的回收站视图切换动画、prompt 备注交互、图片条目删除→恢复的完整链路（当前为编译 + 测试层验证）。
+
+---
+## 习惯常用面板（2026-12-16）
+
+- **新增「常用」胶囊视图**：第三个视图（剪贴板 → 待办 → 常用，常用放末位不打断点胶囊切换语义），按用户习惯排列常贴条目，固定 Top 12（配置可扩 6/12/24）。
+- **条目级习惯统计**：`StorageItem` / `MonitorHistoryItem` 新增 `usage` 字段（copy/paste 次数 + 最近使用时间），随加密主 JSON 落盘；复制（`_bumpExisting` / 入库）与粘贴（`simulate-input` 成功回调）双埋点，粘贴写盘 300ms 合并。老数据从 `count`/`timestamp` 启动幂等迁移。
+- **frecency 排序 + 噪音抑制**：`src/common/frecency.ts` 纯函数，`score=(wCopy×copy+2×paste)×0.5^(Δt/10天)`；关键修正——**从未被粘贴的条目复制权重打 3 折**（`paste=0` 时 `wCopy=0.3`），实证解决验证码/调试片段霸榜问题（8 条固定样本回归断言）。
+- **语义聚类**：`src/common/cluster-utils.ts` 余弦聚类（阈值 0.92），复用已有 BGE-small-zh 的 `semanticEngine.embed()`（512 维向量 + 500 条缓存），把近似内容归为一簇；向量不可用时回退纯 frecency，面板照常可用。
+- **隐私与边界**：验证码/银行卡/身份证等 7 类敏感标签条目默认排除；冷启动（全库 paste=0）显示引导；常用视图隐藏筛选条、不接分页哨兵；双击粘贴沿用既有 `simulate-input(id)` 链路。
+- **文档与测试**：归档 `archive/习惯常用面板-2026-12-16/`（产品方案 + 算法评估 + 技术 Spec，C4 三层可协同 c4designer）；新增 `tests/frecency.test.js` / `tests/cluster-utils.test.js`，适配 3 处视图契约测试到三视图语义；全量 **1988/1988** 通过。
+
+---
+## 图标统一为「C 字母」品牌徽标（2026-12-14）
+
+- 应用与托盘图标统一为 ClipSense 首字母徽标：主题色圆角方块 + 白色 C。托盘保持原极简 C（纯 Node 按主题色实时生成，静态 PNG 兜底）；应用图标换成更精致的紫底渐变白 C，替换原「卡通剪贴板小人」。
+- 应用图标由 AI 生成白底源图（`.icon-gen/clipsense-c-icon.png`），新增 `scripts/gen-app-icon.py` 用 Pillow flood-fill 抠白底（保留徽章内白色 C）、居中裁切，输出 `src/renderer/app-icon.png`(256) 与 `build/icon.icns`（多尺寸）。托盘生成逻辑、像素测试与主题色热更新全部回退到原版，未改动。
+- 删除已停用且依赖 PIL 的 `scripts/create-cartoon-logo.py`（其角色由 `gen-app-icon.py` 取代）。
+
+---
 ## v1.0.28（2026-12-10）—— 待办提醒、类型筛选与交互修复批次
 
 本期汇总 12-01 以来全部未发布改动：待办手动添加与到期提醒、类型快捷筛选、

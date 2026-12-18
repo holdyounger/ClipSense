@@ -77,10 +77,13 @@ describe('胶囊 + 状态点 + 单容器 DOM', () => {
 
 describe('VIEWS 配置驱动（可扩展多视图）', () => {
   test('VIEWS 配置数组 + ViewId 类型，新增视图只需加一项', () => {
-    assert.match(mainTs, /type\s+ViewId\s*=\s*'clipboard'\s*\|\s*'todo'/);
+    // 2026-12-16 手边面板 + 回收站（原「常用」）：ViewId 扩为四视图（clipboard / todo / frequent / trash）
+    assert.match(mainTs, /type\s+ViewId\s*=\s*'clipboard'\s*\|\s*'todo'\s*\|\s*'frequent'\s*\|\s*'trash'/);
     assert.match(mainTs, /const\s+VIEWS:\s*ReadonlyArray<\{\s*id:\s*ViewId;\s*label:\s*string\s*\}>/);
     assert.match(mainTs, /\{ id: 'clipboard', label: '剪贴板' \}/);
     assert.match(mainTs, /\{ id: 'todo', label: '待办' \}/);
+    assert.match(mainTs, /\{ id: 'frequent', label: '手边' \}/);
+    assert.match(mainTs, /\{ id: 'trash', label: '回收站' \}/);
   });
 
   test('状态点与指示块由 JS 按 VIEWS.length 生成，数量可扩展', () => {
@@ -117,7 +120,8 @@ describe('左右滑动转场 + 统一渲染入口', () => {
   });
 
   test('左右滑动：旧内容快照 ghost 滑出 + 新内容反向滑入 + 动画后清理', () => {
-    const fn = mainTs.slice(mainTs.indexOf('function switchPanel'), mainTs.indexOf('function switchPanel') + 2100);
+    // 2026-12-16：switchPanel 增加常用视图拉取逻辑，截取窗口相应放宽
+    const fn = mainTs.slice(mainTs.indexOf('function switchPanel'), mainTs.indexOf('function switchPanel') + 2800);
     assert.match(fn, /const oldHtml = listEl\.innerHTML/, '切换前快照旧内容');
     assert.match(fn, /renderActiveList\(filterHistory\(fullHistory\)\)/, '先渲染新内容');
     assert.match(fn, /ghost\.className = 'view-ghost ' \+ \(dir > 0 \? 'out-left' : 'out-right'\)/, '旧内容 ghost 按方向滑出（下一视图向左）');
@@ -128,7 +132,8 @@ describe('左右滑动转场 + 统一渲染入口', () => {
   });
 
   test('定义 renderActiveList：按 activePanel 分流 todo / 剪贴板', () => {
-    const fn = mainTs.slice(mainTs.indexOf('function renderActiveList'), mainTs.indexOf('function renderActiveList') + 300);
+    // 2026-12-16：renderActiveList 增加 frequent 分支，截取窗口相应放宽
+    const fn = mainTs.slice(mainTs.indexOf('function renderActiveList'), mainTs.indexOf('function renderActiveList') + 700);
     assert.match(fn, /activePanel === 'todo'/);
     assert.match(fn, /renderTodoList\(\)/);
     assert.match(fn, /paint\(listEl, shown, renderHandlers, renderCtx\)/,

@@ -73,6 +73,59 @@ html, body {
   position: relative; /* 返回顶部悬浮按钮的定位基准 */
   isolation: isolate;
 }
+/* 固定态 Alt+V「叮」唤回动效（2026-12-11 小M，方案 01 = 光晕呼吸 + 顶栏聚光扫过）：
+   面板常驻可见、被遮挡/贴边时按 Alt+V，主进程夹紧回工作区并置顶，这里播一次性
+   定位提示：面板主体柔和外发光呼吸两次 + 标题栏一道斜向白光自左扫到右。
+   光晕用 inset 阴影而非外发光——真实 Electron 窗口外发光会被窗口边界裁掉；
+   伪元素叠层而非改 border（避免 1px 布局抖动）。#app overflow:hidden + isolation:isolate，
+   伪元素 inset:0 覆盖内圈。 */
+#app.panel-ding::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 300; /* 高于 header(1)/overlay(200)，确保光晕罩在内容之上 */
+  border-radius: 8px;
+  pointer-events: none;
+  animation: panel-ding-glow 1.4s ease-in-out 1 forwards;
+}
+@keyframes panel-ding-glow {
+  0%, 100% {
+    box-shadow: inset 0 0 0 0 rgba(162, 155, 254, 0),
+                inset 0 0 0 0 rgba(108, 92, 231, 0);
+  }
+  25%, 75% {
+    box-shadow: inset 0 0 0 2px var(--accent-hover),
+                inset 0 0 26px 4px color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  50% {
+    box-shadow: inset 0 0 0 1px rgba(162, 155, 254, 0.45),
+                inset 0 0 12px 2px color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+}
+
+/* 顶栏聚光扫过：一道斜向白光从标题栏左侧扫到右侧，与光晕一起形成
+   「扫过 + 亮起」的层次。扫光挂在 .header::after（该伪元素此前未被占用），
+   .header 需 position:relative 作定位基准 + overflow:hidden 防止光带溢出到列表区。 */
+#app.panel-ding .header::after {
+  content: '';
+  position: absolute;
+  z-index: 3; /* 盖住 header 内文字/按钮，一次性扫过后归零 */
+  top: -60%;
+  left: -70%;
+  width: 38%;
+  height: 220%;
+  pointer-events: none; /* 不干扰 header 的拖拽与按钮点击 */
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.6), transparent);
+  transform: skewX(-22deg);
+  animation: panel-ding-sweep 1.2s ease-in-out 1 forwards;
+}
+@keyframes panel-ding-sweep {
+  0%   { left: -70%; opacity: 0; }
+  12%  { opacity: 1; }
+  88%  { opacity: 1; }
+  100% { left: 125%; opacity: 0; }
+}
+
 /* 2026-11-30 关于/欢迎页遮挡修复：原来的「所有 #app 直接子元素一律 z-index:1」
    选择器特异性 (1,1,0) 盖掉了 .welcome-overlay 的 z-index:200，导致 overlay 与
    DOM 顺序靠后的 .content-top/#list 同层，被搜索栏和历史条目压住（用户实证：
@@ -143,6 +196,8 @@ html, body {
   cursor: move;
   user-select: none;
   flex-shrink: 0;
+  position: relative; /* 固定态 Alt+V 顶栏聚光扫过伪元素的定位基准（2026-12-11） */
+  overflow: hidden;   /* 裁剪扫光斜带，防止溢出到下方列表区 */
   height: 32px; /* 静止态常量高度（方案 A 硬前提）：32/60 缩减档（2026-09-29 小M），
                    数值固定可预测，贴边触发条与 _headerHeight 常量对齐（约束 2） */
   box-sizing: border-box;
@@ -1057,6 +1112,28 @@ body.mod-pass .hint {
 .tag-chip--sensitive {
   color: #e6a23c;
   border-color: rgba(230, 162, 60, 0.55);
+}
+
+/* 条目标签可点击筛选（2026-12-17）：仅在筛选视图的 chip 带 tag-chip--filterable */
+.tag-chip--filterable {
+  cursor: pointer;
+  transition: border-color .15s, color .15s, background .15s;
+}
+.tag-chip--filterable:hover {
+  border-color: var(--accent-hover);
+  color: var(--accent-hover);
+}
+.tag-chip--filterable:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 1px;
+}
+/* 已生效的标签筛选（单选 + 多级 chip）：用主题色描边/底色标记，语义标签同样命中 */
+.list .item .tag-chip--active,
+.tag-chip--active {
+  border-color: var(--accent-hover) !important;
+  color: var(--accent-hover) !important;
+  background: var(--accent-soft) !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-hover) 35%, transparent);
 }
 
 .tag-chip--more {
@@ -2531,6 +2608,62 @@ body.mod-pass .hint {
 .todo-confirm-ok { background: var(--accent); border: 1px solid var(--accent); color: #fff; box-shadow: 0 4px 14px rgba(108, 92, 231, 0.4); }
 .todo-confirm-ok:hover { background: #7a6bf0; }
 
+/* ---------- 备注编辑 / 通用确认浮层（2026-12-17）---------- */
+/* 不夺焦面板里原生 prompt/confirm 弹不出，改同窗口 overlay；视觉复用 todo-confirm 体系 */
+#app > .note-dialog-overlay.note-dialog-overlay { z-index: 200; }
+#app > .confirm-dialog-overlay.confirm-dialog-overlay { z-index: 200; }
+.note-dialog-overlay, .confirm-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 5, 12, 0.62);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+  padding: 20px;
+  animation: todo-fade 0.15s ease;
+}
+.note-dialog-overlay[hidden], .confirm-dialog-overlay[hidden] { display: none; }
+.note-dialog-card, .confirm-dialog-card {
+  width: 100%;
+  max-width: 420px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  background: linear-gradient(180deg, #242034, #191725);
+  border: 1px solid rgba(162, 155, 254, 0.34);
+  border-radius: 16px;
+  padding: 18px 19px 16px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(108, 92, 231, 0.16);
+}
+.note-dialog-head, .confirm-dialog-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.note-dialog-head h2, .confirm-dialog-head h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+.note-dialog-close, .confirm-dialog-close {
+  margin-left: auto; border: 0; background: none; color: var(--muted);
+  font-size: 14px; cursor: pointer; min-width: 24px; min-height: 24px; border-radius: 5px;
+}
+.note-dialog-close:hover, .confirm-dialog-close:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+.note-dialog-input {
+  width: 100%; font: inherit; font-size: 12.5px; color: var(--text);
+  background: rgba(0, 0, 0, 0.28); border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 8px; padding: 9px 10px; outline: none; resize: vertical; line-height: 1.5;
+}
+.note-dialog-input:focus { border-color: var(--accent-hover); box-shadow: 0 0 0 2px var(--accent-soft); }
+.note-dialog-hint { margin: 6px 0 0; font-size: 11px; color: var(--muted); }
+.confirm-dialog-message { margin: 0; font-size: 13px; color: var(--text-secondary, var(--text)); line-height: 1.6; }
+.note-dialog-actions, .confirm-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+.note-dialog-cancel, .note-dialog-ok, .confirm-dialog-cancel, .confirm-dialog-ok {
+  font: inherit; font-size: 12px; cursor: pointer; border-radius: 8px; padding: 8px 16px;
+}
+.note-dialog-cancel, .confirm-dialog-cancel { background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.14); color: var(--muted); }
+.note-dialog-cancel:hover, .confirm-dialog-cancel:hover { color: var(--text); }
+.note-dialog-ok, .confirm-dialog-ok { background: var(--accent); border: 1px solid var(--accent); color: #fff; box-shadow: 0 4px 14px rgba(108, 92, 231, 0.4); }
+.note-dialog-ok:hover, .confirm-dialog-ok:hover { background: #7a6bf0; }
+/* 永久删除确认：危险按钮标红 */
+.confirm-dialog-ok.danger { background: #d9534f; border-color: #d9534f; box-shadow: 0 4px 14px rgba(217, 83, 79, 0.4); }
+.confirm-dialog-ok.danger:hover { background: #e05a56; }
+
 /* ---------- 带操作按钮的 toast（demo .toast） ---------- */
 .app-toast-host {
   position: absolute;
@@ -2620,7 +2753,8 @@ body.mod-pass .hint {
 
 /* 与真实面板一致的可访问性降级 */
 @media (prefers-reduced-motion: reduce) {
-  .auto-todo-hint, .todo-confirm-overlay, .todo-check, .app-toast--action,
+  .auto-todo-hint, .todo-confirm-overlay, .note-dialog-overlay, .confirm-dialog-overlay,
+  .todo-check, .app-toast--action,
   .todo-row.highlight, .todo-add-btn, .todo-edit-notify { animation: none !important; transition: none !important; }
 }
 
@@ -2819,17 +2953,6 @@ body.mod-pass .hint {
 }
 .cmd-row .search-toggle svg { width: 15px; height: 15px; }
 .cmd-row .search-toggle:hover { border-color: var(--accent-hover); background: var(--accent-soft); }
-/* 有搜索词时的小圆点提示（收起后过滤仍生效，避免"隐形过滤"） */
-.cmd-row .search-toggle.has-query::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent-hover);
-}
 /* 默认折叠：search-bar 隐藏 */
 .cmd-row .search-bar {
   display: none;
@@ -3091,3 +3214,55 @@ body.mod-pass .hint {
 @media (prefers-reduced-motion: reduce) {
   .list .item .actions { transition: none; }
 }
+
+/* ===== 习惯常用面板（2026-12-16） ===== */
+/* 常用视图是固定 Top-N 语义，不吃类型/时间/置顶筛选 → 隐藏筛选控件 */
+.cmd-row[data-view="frequent"] .filter-trigger,
+.cmd-row[data-view="frequent"] .type-quick-group { display: none; }
+
+/* 冷启动 / 空态提示行 */
+.list .frequent-hint {
+  padding: 10px 12px;
+  margin: 4px 0 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary, rgba(255, 255, 255, 0.62));
+  background: var(--accent-soft, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  border-radius: 10px;
+}
+
+/* ===== 手边面板 / 回收站（2026-12-16） ===== */
+/* 回收站同手边：固定列表语义，不吃筛选控件 */
+.cmd-row[data-view="trash"] .filter-trigger,
+.cmd-row[data-view="trash"] .type-quick-group { display: none; }
+
+/* 备注 chip（挂条目、全视图可见） */
+.item .meta .item-note-chip {
+  display: inline-flex; align-items: center; max-width: 180px;
+  padding: 1px 7px; margin-left: 6px;
+  font-size: 10.5px; line-height: 1.5;
+  color: var(--text-secondary, rgba(255,255,255,.72));
+  background: var(--accent-soft, rgba(255,255,255,.07));
+  border: 1px solid var(--border, rgba(255,255,255,.10));
+  border-radius: 8px; cursor: default;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.item .meta .item-note-chip.editable { cursor: pointer; }
+.item .meta .item-note-chip.editable:hover { color: var(--accent, #4cc2ff); border-color: var(--accent, #4cc2ff); }
+.item .meta .item-note-add {
+  margin-left: 6px; padding: 0 6px;
+  font-size: 10px; line-height: 1.6; color: var(--text-tertiary, rgba(255,255,255,.45));
+  background: transparent; border: 1px dashed var(--border, rgba(255,255,255,.14));
+  border-radius: 8px; cursor: pointer;
+}
+.item .meta .item-note-add:hover { color: var(--accent, #4cc2ff); border-color: var(--accent, #4cc2ff); }
+
+/* 回收站恢复按钮（主操作，置前） */
+.item .actions .restore-btn {
+  color: #6fdc8c;
+}
+.item .actions .restore-btn:hover { background: rgba(111,220,140,.14); }
+/* 永久删除按钮标红强调 */
+.item .actions .purge-btn { color: #ff6b6b; }
+.item .actions .purge-btn:hover { background: rgba(255,107,107,.14); }

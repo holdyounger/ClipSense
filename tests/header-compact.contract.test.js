@@ -1,6 +1,6 @@
 /**
  * 头部紧凑命令带（2026-12-01 B 方案）契约测试。
- * 锁定：DOM 锚点、折叠搜索 class 驱动、筛选浮层零 layout shift、非 Esc 收起不清词、Esc 退出即清词。
+ * 锁定：DOM 锚点、折叠搜索 class 驱动、筛选浮层零 layout shift、collapseSearch 本身不清词（清词由调用方决定）、Esc 与点 ✕ 关闭退出即清词。
  * 纯静态断言（与仓库既有 contract 测试同款），不依赖浏览器。
  */
 const { test, describe } = require('node:test');
@@ -74,9 +74,19 @@ describe('折叠搜索交互语义', () => {
       'Esc 退出搜索时同步收起并清空词');
   });
 
-  test('有词小圆点：has-query 类由 searchQuery 同步', () => {
-    assert.match(css, /\.search-toggle\.has-query::after/);
-    assert.match(mainTs, /classList\.toggle\('has-query',\s*searchQuery\.trim\(\)/);
+  test('点 ✕ 关闭搜索：收起同时清词并恢复未过滤列表', () => {
+    const start = mainTs.indexOf('if (searchCollapseEl)');
+    assert.ok(start >= 0, '存在 ✕ 按钮 handler');
+    const block = mainTs.slice(start, start + 400);
+    assert.match(block, /addEventListener\('click'/, '✕ 绑定 click');
+    assert.ok(block.indexOf('collapseSearch()') < block.indexOf('clearSearchQuery()'),
+      '✕ 收起后同步清词（清空输入 + 恢复未过滤列表）');
+  });
+
+  test('无 has-query 死机制：退出即清词，收起态不会有词，小圆点无需常驻', () => {
+    // 2026-12-16 D2 修复：所有收起路径（Esc / ✕ / 切视图）均清词，小圆点永不点亮，移除死代码
+    assert.doesNotMatch(css, /\.search-toggle\.has-query::after/, 'CSS 已移除 has-query 小圆点');
+    assert.doesNotMatch(mainTs, /syncSearchToggleDot/, 'TS 已移除 syncSearchToggleDot 及调用');
   });
 
   test('Ctrl+F 走 openSearch 展开而非直接 focus 隐藏输入框', () => {

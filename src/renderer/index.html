@@ -78,7 +78,7 @@
           </svg>
         </button>
         <input type="text" id="searchInput" placeholder="搜索 date: #标签" autocomplete="off">
-        <button id="searchCollapse" class="search-collapse" type="button" title="收起搜索（保留搜索词）" aria-label="收起搜索">✕</button>
+        <button id="searchCollapse" class="search-collapse" type="button" title="关闭搜索（清空搜索词）" aria-label="关闭搜索（清空搜索词）">✕</button>
       </div>
       <button id="searchToggle" class="search-toggle" type="button" aria-expanded="false" aria-controls="cmdSearch" title="搜索（Ctrl+F）">
         <svg class="search-btn-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
@@ -187,6 +187,39 @@
         <div class="todo-confirm-actions">
           <button class="todo-confirm-cancel" id="todoConfirmCancel" type="button">取消</button>
           <button class="todo-confirm-ok" id="todoConfirmOk" type="button">确认添加</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 条目备注编辑浮层（2026-12-17）：同窗口 overlay，替代不夺焦面板里弹不出的原生 prompt -->
+    <div class="note-dialog-overlay" id="noteDialogOverlay" hidden>
+      <div class="note-dialog-card" role="dialog" aria-modal="true" aria-labelledby="noteDialogTitle">
+        <div class="note-dialog-head">
+          <h2 id="noteDialogTitle">编辑备注</h2>
+          <button class="note-dialog-close" id="noteDialogClose" type="button" aria-label="关闭">✕</button>
+        </div>
+        <div class="note-dialog-body">
+          <textarea class="note-dialog-input" id="noteDialogInput" rows="3" maxlength="500" placeholder="为这条内容添加备注，留空则清除"></textarea>
+          <p class="note-dialog-hint">留空保存即清除备注 · 最多 500 字</p>
+        </div>
+        <div class="note-dialog-actions">
+          <button class="note-dialog-cancel" id="noteDialogCancel" type="button">取消</button>
+          <button class="note-dialog-ok" id="noteDialogOk" type="button">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 通用确认浮层（2026-12-17）：替代不夺焦面板里弹不出的原生 confirm（回收站永久删除等） -->
+    <div class="confirm-dialog-overlay" id="confirmDialogOverlay" hidden>
+      <div class="confirm-dialog-card" role="alertdialog" aria-modal="true" aria-labelledby="confirmDialogTitle" aria-describedby="confirmDialogMessage">
+        <div class="confirm-dialog-head">
+          <h2 id="confirmDialogTitle">确认操作</h2>
+          <button class="confirm-dialog-close" id="confirmDialogClose" type="button" aria-label="关闭">✕</button>
+        </div>
+        <p class="confirm-dialog-message" id="confirmDialogMessage"></p>
+        <div class="confirm-dialog-actions">
+          <button class="confirm-dialog-cancel" id="confirmDialogCancel" type="button">取消</button>
+          <button class="confirm-dialog-ok" id="confirmDialogOk" type="button">确认</button>
         </div>
       </div>
     </div>

@@ -93,10 +93,14 @@ function loadTrayScript() {
   const sent = [];
   const listeners = {};
   const docQueries = {};
+  // 2026-12-11：退出入口改为段条键，harness 需暴露稳定的 #seg / #view 供断言
+  const segEl = mkEl('div');
+  const viewEl = mkEl('div');
+  const byId = { seg: segEl, view: viewEl };
   const doc = {
     documentElement: mkEl('html'),
     body: mkEl('body'),
-    getElementById: () => mkEl('div'),
+    getElementById: (id) => byId[id] || mkEl('div'),
     createElement: (tag) => mkEl(tag),
     addEventListener() {},
     querySelector: (sel) => {
@@ -114,7 +118,7 @@ function loadTrayScript() {
     }
     : require(n);
   const api = new Function('require', 'document', 'getComputedStyle', 'requestAnimationFrame', 'window',
-    script + ';return {render, select, view};'
+    script + ';return {render, select, view, seg};'
   )(fakeRequire, doc, () => ({ maxHeight: '640px', paddingTop: '8', paddingBottom: '8' }),
     (fn) => fn(), { matchMedia: () => ({ matches: false }) });
   return { api, sent, listeners, docQueries };
@@ -192,19 +196,21 @@ describe('清空历史二次确认 · 托盘浮窗', () => {
       ['tray-menu:action', 'act_toggle', undefined]);
   });
 
-  test('退出：菜单层退出行首次点击只出确认条，确认才带令牌回传', () => {
+  test('退出：段条退出键首次点击只出确认条，确认才带令牌回传', () => {
     const { api, sent } = loadTrayScript();
     api.render({ items: [{
       label: '退出', action: 'act_quit',
       confirm: { title: '退出 ClipSense？', message: '退出会永久删除待恢复历史。', okText: '确认退出', cancelText: '取消' },
     }] });
     api.select('menu', true);
-    const row = api.view.children.find((c) => c.className === 'item' &&
-      c.children.some((el) => el.textContent === '退出'));
-    assert.ok(row, '菜单层应渲染退出行');
-    row.dispatch('click');
+    // 2026-12-11：退出唯一入口是段条键，点击后临时造确认行挂在 view
+    const exitKey = api.seg.children.find((c) => c.className === 'tm-exit');
+    assert.ok(exitKey, '段条应渲染唯一退出键');
+    exitKey.dispatch('click');
     assert.strictEqual(sent.filter((c) => c[0] === 'tray-menu:action').length, 0,
       '首次点击不得直接退出');
+    const row = api.view.children.find((c) => c._menuNode && c._menuNode.action === 'act_quit');
+    assert.ok(row, '应临时造一行承载确认条');
     const box = row.children[0];
     assert.strictEqual(box.className, 'confirm-box', '应就地展开确认条');
     box.children[2].children[1].dispatch('click'); // 确认按钮

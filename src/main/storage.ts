@@ -49,6 +49,12 @@ interface StorageItem {
   /** 置顶标记（2026-11-11 FR3）：随加密持久化链路落盘，重启保留 */
   pinned?: boolean;
   pinnedAt?: number;
+  /** 习惯统计（2026-12-16 习惯常用面板）：随加密主 JSON 落盘，供常用面板 frecency 排序 */
+  usage?: { copy: number; paste: number; lastCopyAt: number; lastPasteAt: number };
+  /** 用户备注（2026-12-16 手边面板）：挂条目、全视图可见，随加密主 JSON 落盘 */
+  note?: string;
+  /** 软删除时间（2026-12-16 回收站）：仅回收站条目带此字段，主历史不含 */
+  trashedAt?: number;
   /** 待办数据（2026-12-01 剪贴板转 Todo）：复用条目字段，随加密主 JSON 落盘，零新存储设施 */
   todo?: {
     title: string;
@@ -282,6 +288,55 @@ class HistoryStorage {
     const payload = encrypt ? this.encryptString(json) : json;
     const metaPath = path.join(app.getPath('userData'), this.metaFile);
     this._atomicWrite(metaPath, payload);
+  }
+
+  /**
+   * 回收站文件名（2026-12-16）：与主历史分离，避免软删除条目污染主 JSON 的
+   * 图片抽离/孤儿清理链路。图片 dataUrl 内嵌（回收站条目少，且恢复必须完整）。
+   */
+  trashFile: string = 'clipboard-trash.json';
+
+  /**
+   * 保存回收站（2026-12-16）：加密 + 原子写，与主历史同一密钥体系。
+   * 图片 dataUrl 原样内嵌，不做抽离（恢复时写回主 history 由 save() 重新抽离）。
+   */
+  saveTrash(trash: StorageItem[]): void {
+    const { base } = this._ensureDirs();
+    const encrypt = this.isEncryptionAvailable();
+    const json = JSON.stringify(trash, null, 2);
+    const payload = encrypt ? this.encryptString(json) : json;
+    this._atomicWrite(path.join(base, this.trashFile), payload);
+  }
+
+  /**
+   * 加载回收站（2026-12-16）：文件缺失 = 空数组（首次升级）；解密失败按明文兜底，与主历史 load() 同口径。
+   */
+  loadTrash(): StorageItem[] {
+    const { base } = this._ensureDirs();
+    const trashPath = path.join(base, this.trashFile);
+    if (!fs.existsSync(trashPath)) return [];
+    let raw: string;
+    try {
+      raw = fs.readFileSync(trashPath, 'utf8');
+    } catch (err) {
+      console.error(`[Storage] 读取回收站文件失败: ${(err as Error).message}`);
+      return [];
+    }
+    let jsonStr = raw;
+    if (this.isEncryptionAvailable()) {
+      try {
+        jsonStr = this.decryptString(raw);
+      } catch (err) {
+        console.warn(`[Storage] 回收站解密失败，按明文解析: ${(err as Error).message}`);
+      }
+    }
+    try {
+      const items = JSON.parse(jsonStr);
+      return Array.isArray(items) ? items : [];
+    } catch (err) {
+      console.error(`[Storage] 解析回收站 JSON 失败: ${(err as Error).message}`);
+      return [];
+    }
   }
 
   /**

@@ -316,6 +316,11 @@ const { FocusTracker } = require('./focus-tracker') as typeof import('./focus-tr
 const updater = require('./updater') as typeof import('./updater');
 const skillsService = require('./skills-service') as typeof import('./skills-service');
 const { semanticEngine } = require('./semantic-engine') as typeof import('./semantic-engine');
+// 习惯常用面板纯函数（2026-12-16）：语义聚类（IIFE 模块 require 直取）
+const Cluster = require('../common/cluster-utils') as {
+  clusterByVector: <T extends { id: string; vector?: number[] | null }>(items: T[], threshold?: number) => Array<{ repId: string; memberIds: string[]; size: number }>;
+  DEFAULT_SIM_THRESHOLD: number;
+};
 const { WINDOW_WIDTH, WINDOW_HEIGHT } = require('./window-dims') as typeof import('./window-dims');
 const crashDump = require('./crash-dump') as typeof import('./crash-dump');
 const { normalizeScale, normalizeHideMode, buildPetStageBounds, clampPetPosition, computePetIgnore, computePetHit, isInPetShowGrace, computeCtxPullBack, shouldShowPetTrayItems, isDebugMenuAllowed } = require('./pet-manager') as typeof import('./pet-manager');
@@ -866,7 +871,7 @@ window.__clipSenseBarHover = function (on) {
     // 幂等守卫（2026-10-13 桌宠模式引入重建）：模式切换刷新单选态需重建菜单，
     // 销毁旧托盘防图标泄漏（原实现一次性创建，重建语义随桌宠功能引入）
     if (this.tray && !this.tray.isDestroyed()) this.tray.destroy();
-    // 托盘图标（2026-11-30 B 版）：圆角方块 + 白色 C，按当前主题色实时生成。
+    // 托盘图标（B 版）：白色 C 字母徽标 + 圆角方块底，按当前主题色实时生成。
     // 1x/2x 双表示一次注入：高 DPI 不再把 16px 位图拉伸（静态 PNG 仅作兜底）。
     let icon: any;
     try {
@@ -3128,6 +3133,12 @@ window.__clipSenseBarHover = function (on) {
     });
     // Alt+V 唤出（V = clipboard 语义）
     const ok = globalShortcut.register('Alt+V', () => {
+      if (this.edgeDetector && this.edgeDetector.isPinned) {
+        // 固定态（2026-12-11 小M）：面板常驻可见，toggle→hide 会被 isPinned 守卫
+        // 吞掉 → 体感「按了没反应」。改为 ding 唤回：夹紧回工作区 + 置顶 + 动效提示。
+        this.edgeDetector.dingFixedPanel();
+        return;
+      }
       if (this.edgeDetector) {
         // focus=true：显式唤出语义——焦点由 EdgeDetector 在 show 之后消费。
         // 旧版此处 toggle() 后立即 mainWindow.focus()，此时窗口尚隐藏（弹出链异步），
@@ -3145,6 +3156,44 @@ window.__clipSenseBarHover = function (on) {
       }
     });
     console.log(`[Spike] 全局快捷键 Alt+V 注册${ok ? '成功' : '失败'}`);
+
+    // 视图切换快捷键（2026-12-16 修复）：改为系统级注册 + IPC 推送。
+    // 起因：面板 WS_EX_NOACTIVATE 不夺焦，Alt+V 唤出后渲染层实际收不到 keydown，
+    // 上一版走渲染层监听的方案实机失效。全局快捷键不依赖焦点，可靠命中。
+    // 组合键 Ctrl+1/2/3/4 由小M 拍板（沿用原承诺）；浏览器切标签冲突已知，用户接受。
+    // 仅面板可见时生效（小M 拍板）：隐藏时按键被吞但不动作，不打扰前台。
+    const VIEWS_COUNT = 4; // 与 renderer main.ts VIEWS 同步（clipboard/todo/frequent/trash）
+    // 平台修饰键：Windows/Linux=Ctrl、macOS=Command，与渲染层状态点 title 提示（Ctrl/⌘）一致。
+    const VIEW_MOD = process.platform === 'darwin' ? 'Command' : 'Ctrl';
+    for (let i = 1; i <= VIEWS_COUNT; i++) {
+      const idx = i - 1;
+      const okView = globalShortcut.register(`${VIEW_MOD}+${i}`, () => {
+        const ed = this.edgeDetector;
+        if (!ed || !ed.isWindowVisible) return; // 隐藏时不动作
+        const mw = this.mainWindow;
+        if (!mw || mw.isDestroyed()) return;
+        try {
+          mw.webContents.send('view:shortcut', { index: idx });
+        } catch (_) { /* 渲染层销毁竞态静默 */ }
+      });
+      console.log(`[Spike] 全局快捷键 ${VIEW_MOD}+${i}（切视图）注册${okView ? '成功' : '失败'}`);
+    }
+  }
+
+  /**
+   * 打包常用面板 IPC 返回（2026-12-16）：图片条目只送 thumbnail（载荷瘦身），
+   * 附语义簇信息与冷启动标记。
+   */
+  private _packFrequent(
+    items: unknown[],
+    groups: Array<{ repId: string; memberIds: string[]; size: number }>,
+    coldStart: boolean,
+    semantic: boolean
+  ): { items: unknown[]; groups: Array<{ repId: string; memberIds: string[]; size: number }>; coldStart: boolean; semantic: boolean } {
+    const packed = (items as Array<Record<string, unknown>>).map((it) =>
+      it.type === 'image' && it.thumbnail ? { ...it, dataUrl: it.thumbnail } : it
+    );
+    return { items: packed, groups, coldStart, semantic };
   }
 
   setupIPC() {
@@ -3154,6 +3203,59 @@ window.__clipSenseBarHover = function (on) {
       return this.monitor.getHistory().map((it) =>
         it.type === 'image' && it.thumbnail ? { ...it, dataUrl: it.thumbnail } : it
       );
+    });
+
+    // 习惯常用面板（2026-12-16）：按 copy/paste 习惯 + 语义聚类组装 Top-N 常贴条目。
+    // 语义向量不可用时（模型未就绪/未加载/异常）回退纯 frecency 排序，面板照常可用。
+    ipcMain.handle('get-frequent', async () => {
+      const CANDIDATES = 50;   // 候选上限（embed + 聚类输入）
+      const SIM_TH = 0.92;     // 语义聚类阈值（D7 拍板值）
+      // 近因加权（2026-12-17 方案 B）：最近 15 分钟内复制/粘贴的条目额外加分，
+      // 让「刚复制想马上用」的即时意图进入榜单前列；空对象=用 frecency 模块默认参数
+      // （封顶 12 分 / 3 分钟半衰期 / 15 分钟窗口），不改其他 rankFrequent 调用方。
+      const candidates = this.monitor.rankFrequentCandidates(CANDIDATES, undefined, {});
+      const coldStart = this.monitor.totalPasteCount() === 0;
+      const groups: Array<{ repId: string; memberIds: string[]; size: number }> = [];
+
+      // 语义聚类：对每个候选取 512 维向量（缓存命中直接取），失败则整体回退（不聚类）
+      let useSemantic = false;
+      try {
+        if (candidates.length > 1) {
+          const withVec = await Promise.all(candidates.map(async (it) => {
+            const text = it.text || it.plainText || it.name || '';
+            let vector: number[] | null = null;
+            if (text) {
+              const v = await semanticEngine.embed(text);
+              vector = Array.from(v);
+            }
+            return { id: it.id, vector, _item: it };
+          }));
+          const clustered = Cluster.clusterByVector(withVec, SIM_TH);
+          for (const g of clustered) {
+            groups.push({ repId: g.repId, memberIds: g.memberIds, size: g.size });
+          }
+          // 用簇代表替换候选列表（每簇只留代表，FC 分已在候选中；顺序保持）
+          const repIds = new Set(clustered.map((g) => g.repId));
+          const semanticItems = candidates.filter((c) => repIds.has(c.id));
+          // 聚类后按簇大小微调：同簇多条说明该类内容高频，代表适当提权但不超过原榜单幅度
+          const sizeBoost = new Map(clustered.map((g) => [g.repId, g.size]));
+          semanticItems.sort((a, b) => {
+            const sa = (sizeBoost.get(a.id) || 1) - 1;
+            const sb = (sizeBoost.get(b.id) || 1) - 1;
+            // 仅在原始分数接近（相邻排名）时用簇大小打破平局，避免簇大小压过习惯分
+            return sb - sa;
+          });
+          // 保持主排序为习惯分（簇大小仅作同分微扰，这里用稳定性：先取交集再回填）
+          const order = new Map(candidates.map((c, i) => [c.id, i]));
+          semanticItems.sort((a, b) => (order.get(a.id) || 0) - (order.get(b.id) || 0));
+          useSemantic = true;
+          return this._packFrequent(semanticItems.slice(0, 12), groups, coldStart, true);
+        }
+      } catch (err) {
+        console.warn('[Frequent] 语义聚类失败，回退纯 frecency:', (err as Error).message);
+      }
+      // 回退：纯习惯分 Top-N，无 groups
+      return this._packFrequent(candidates.slice(0, 12), groups, coldStart, useSemantic);
     });
 
     // 用默认浏览器打开 URL（协议白名单：仅 http/https）
@@ -3576,6 +3678,8 @@ window.__clipSenseBarHover = function (on) {
         _modDiag(`[Paste] OK restored=${result.restored}`);
         // S2 埋点（2026-11-05 spec §一）：双击粘贴成功 +1（失败不加——成功回调语义）
         try { if (this.statsStore) { this.statsStore.record('paste'); this._pushStatsSummary(); } } catch (_) {}
+        // 习惯统计埋点（2026-12-16）：粘贴成功 → 该条目 usage.paste+1（失败不加，同源语义）
+        try { this.monitor.recordPaste(id); } catch (_) {}
         // 粘贴成功后抑制轮询归档+重建基线：否则 600ms 轮询把刚粘贴的内容当新复制
         // 处理 → pushHistory → 渲染层全量重建 → 连续双击的 DOM 元素被销毁，
         // 第二击事件丢失（16:50「只有第一条成功」根因）
@@ -3584,11 +3688,24 @@ window.__clipSenseBarHover = function (on) {
       return result;
     });
 
-    // 删除单条
+    // 删除单条（2026-12-16 起为软删除：条目进回收站，可恢复）
     ipcMain.handle('remove-item', (event, id) => {
       this.monitor.remove(id);
       return this.monitor.getHistory();
     });
+
+    // ===== 回收站（2026-12-16）=====
+    // 列表（图片只送缩略图，与主历史同口径瘦身）
+    ipcMain.handle('get-trash', () =>
+      this.monitor.getTrash().map((it) =>
+        it.type === 'image' && it.thumbnail ? { ...it, dataUrl: it.thumbnail } : it
+      )
+    );
+    ipcMain.handle('restore-trash', (event, id: string) => this.monitor.restoreTrash(id));
+    ipcMain.handle('purge-trash', (event, id: string) => this.monitor.purgeTrash(id));
+    ipcMain.handle('clear-trash', () => this.monitor.clearTrash());
+    // 备注（2026-12-16 手边面板）：挂条目、全视图可见
+    ipcMain.handle('set-item-note', (event, id: string, note: string | null) => this.monitor.setNote(id, note));
 
     // 清空
     ipcMain.handle('clear-history', () => {

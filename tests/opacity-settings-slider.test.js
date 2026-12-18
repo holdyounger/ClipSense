@@ -138,11 +138,11 @@ describe('统一托盘菜单浮窗渲染层（tray-menu.html）', () => {
     assert.match(html, /function select\(key, pin\)/, '段切换函数');
     // 2026-11-30：旧「非菜单层 Esc 先回菜单层」导致界面层按 Esc 关不掉，
     // 改为任何层直接 requestClose；段条键与 document 的 Esc 均为直接关窗。
-    // 2026-12-10 退出入口唯一化：段条退出键已移除，其 keydown 分支随之删除，
-    // 段条导航键与 document 两处仍直接 requestClose。
+    // 2026-12-11 段条退出键恢复为唯一入口，其 keydown Esc 分支也随之恢复，
+    // 段条导航键 / 退出键 / document 均为直接 requestClose。
     const escCloseBlocks = html.match(/e\.key === 'Escape'[\s\S]{0,260}?requestClose\(\)/g) || [];
     assert.ok(escCloseBlocks.length >= 2, '段条键与 document 的 Escape 分支都应直接 requestClose');
-    assert.doesNotMatch(html, /if \(e\.key !== 'Escape'\) return;[\s\S]{0,120}?requestClose\(\)/, '段条退出键的 Escape 分支已随键移除');
+    assert.match(html, /if \(e\.key !== 'Escape'\) return;[\s\S]{0,120}?requestClose\(\)/, '退出键 Escape 也直接关窗');
     assert.doesNotMatch(html, /Escape[\s\S]{0,200}?else\s*\{\s*pinnedKey = 'menu'/, '不再保留非菜单层仅回菜单层的旧语义');
   });
 

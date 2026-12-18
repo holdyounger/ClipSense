@@ -563,17 +563,22 @@ describe('展示层：真执行 main.ts（假 Date 注入）的到期边界', ()
     const { document, clock } = loadHarness(T(2026, 12, 4, 10), items);
     const listEl = await openTodo(document);
     assert.strictEqual(metaOf(listEl, '动态到期'), '🔔 ⏰ 明天 15:00');
+    // 2026-12-16 四视图（clipboard→todo→frequent→trash）：从待办切走一圈再切回需点 4 次
+    const reswitchToTodo = () => {
+      const sw = document.getElementById('viewSwitch');
+      sw.dispatch('click'); // → 手边(frequent)
+      sw.dispatch('click'); // → 回收站(trash)
+      sw.dispatch('click'); // → 剪贴板
+      sw.dispatch('click'); // → 待办（重绘）
+    };
     clock.now = T(2026, 12, 5, 10);
-    document.getElementById('viewSwitch').dispatch('click'); // → 剪贴板
-    document.getElementById('viewSwitch').dispatch('click'); // → 待办（重绘）
+    reswitchToTodo();
     assert.strictEqual(metaOf(listEl, '动态到期'), '🔔 ⏰ 今天 15:00', '时钟前拨一天：明天 → 今天');
     clock.now = T(2026, 12, 6, 10);
-    document.getElementById('viewSwitch').dispatch('click');
-    document.getElementById('viewSwitch').dispatch('click');
+    reswitchToTodo();
     assert.strictEqual(metaOf(listEl, '动态到期'), '🔔 ⏰ 12月5日 15:00 · 已过期');
     clock.now = T(2026, 12, 3, 10); // 系统时间回拨
-    document.getElementById('viewSwitch').dispatch('click');
-    document.getElementById('viewSwitch').dispatch('click');
+    reswitchToTodo();
     assert.strictEqual(metaOf(listEl, '动态到期'), '🔔 ⏰ 后天 15:00', '回拨后过期标记消失');
   });
 

@@ -42,6 +42,10 @@ interface ClipboardItem {
   /** 置顶标记（2026-11-11 FR3）：渲染层消费（分区/常显按钮） */
   pinned?: boolean;
   pinnedAt?: number;
+  /** 用户备注（2026-12-16 手边面板）：挂条目、全视图可见 */
+  note?: string;
+  /** 软删除时间（2026-12-16 回收站）：回收站条目带此字段 */
+  trashedAt?: number;
   /** 手动新建待办的宿主条目（2026-12-07）：仅待办视图可见，剪贴板列表与统计一律排除 */
   origin?: 'manual';
   /** 展开状态持久化到 item 对象：列表重渲染传入同一引用，状态不丢 */
@@ -85,6 +89,18 @@ interface RenderContext {
   showDateGroups?: boolean;
   /** 面板元素显隐（2026-12-07）：false 时条目卡片不渲染标签片（纯装饰）；筛选浮层标签筛选不受影响 */
   showTagChips?: boolean;
+  /** 回收站视图（2026-12-16）：true 时删除按钮改「永久删除」语义 + 显示恢复按钮；备注只读 */
+  isTrash?: boolean;
+  /**
+   * 条目标签 chip 点击筛选（2026-12-17）：当前所有生效的标签 id（筛选条单选 ∪ 条目 chip 多选）。
+   * chip 命中该集合时加 active 态；未传/空集时不加。
+   */
+  activeTagFilterIds?: ReadonlySet<string>;
+  /**
+   * 条目标签 chip 是否可点击（2026-12-17）：仅剪贴板视图为 true。
+   * 其它视图（待办/手边/回收站）不提供筛选能力，chip 保持纯展示，避免点击后无反应的困惑。
+   */
+  tagChipFilterable?: boolean;
 }
 
 /** 交互回调（事件委托入口由 main.js 或 container 委托注册） */
@@ -104,6 +120,12 @@ interface RenderHandlers {
   onIgnoreTodo?: (item: ClipboardItem) => void;
   /** 待办勾选框 toggle（2026-12-01） */
   onToggleTodo?: (item: ClipboardItem) => void;
+  /** 编辑条目备注（2026-12-16 手边面板）：容器委托 data-note-btn */
+  onEditNote?: (item: ClipboardItem) => void;
+  /** 回收站恢复条目（2026-12-16）：容器委托 data-restore-btn */
+  onRestore?: (item: ClipboardItem) => void;
+  /** 条目标签 chip 点击筛选（2026-12-17）：容器委托 data-tag-filter；多级交集切换 */
+  onFilterByTag?: (tagId: string) => void;
 }
 
 /** builder 返回（preview 元素 + meta 文案 + 额外元素如展开按钮） */
@@ -257,8 +279,10 @@ const TAG_DISPLAY_PRIORITY = [
 const TAG_CHIPS_MAX = 2;
 
 /**
- * 构建条目标签 chips（纯展示 span，非 button；筛选入口只有筛选条，scope 纪律）。
+ * 构建条目标签 chips（2026-12-17：条目 chip 可直接点击筛选，多级交集）。
+ * 仅 ctx.tagChipFilterable 时 chip 带 data-tag-filter 供容器委托；非筛选视图仍是纯展示 span。
  * 过滤 disabled 类型（ctx.enabledTags）→ 按 TAG_PRIORITY 取前 TAG_CHIPS_MAX 个 + "+N"。
+ * "+N" 溢出 chip 自身不可点（语义是计数，非单个标签）。
  */
 function buildTagChips(item: ClipboardItem, ctx: RenderContext): HTMLElement | null {
   const tags = Array.isArray(item.tags) ? item.tags : [];
@@ -275,13 +299,26 @@ function buildTagChips(item: ClipboardItem, ctx: RenderContext): HTMLElement | n
 
   const wrap = document.createElement('span');
   wrap.className = 'tag-chips';
+  const activeIds = ctx.activeTagFilterIds;
   for (const id of shown) {
     const chip = document.createElement('span');
     // 2026-12-01 item 视觉对齐 demo：每类标签单独 class，CSS 按语义上色
     // （sensitive 仍保留 tag-chip--sensitive 供既有测试/主题规则识别）
-    chip.className = 'tag-chip tag-chip--' + id;
+    const isActive = !!(activeIds && activeIds.has(id));
+    const clickable = ctx.tagChipFilterable !== false;
+    chip.className = 'tag-chip tag-chip--' + id
+      + (clickable ? ' tag-chip--filterable' : '')
+      + (isActive ? ' tag-chip--active' : '');
     const rule = tagRulesCache.find(r => r.id === id);
     chip.textContent = rule ? rule.name : ctx.t(tagI18nKey(id));
+    // 2026-12-17 条目标签点击筛选：data-tag-filter 供容器委托读取；
+    // 同标签再点取消由渲染层 toggle 回调处理，不在这里绑定逐元素监听（PROJECT.md 委托纪律）
+    if (clickable) {
+      chip.dataset.tagFilter = id;
+      chip.setAttribute('role', 'button');
+      chip.setAttribute('aria-pressed', String(isActive));
+      chip.title = ctx.t('tagChipFilterHint', chip.textContent);
+    }
     wrap.appendChild(chip);
   }
   if (overflow > 0) {
@@ -608,6 +645,15 @@ function renderHistory(
     // 「加载更多」委托（R1）：每次点击追加 PAGE_SIZE 条（全量重渲染，复用既有路径）
     container.addEventListener('click', (e: Event) => {
       const target = e.target as HTMLElement | null;
+      // 条目标签 chip 点击筛选（2026-12-17）：data-tag-filter 命中即派发。
+      // 必须 stopPropagation：chip 在 .item 内，避免同一次点击被上层当作条目操作/双击粘贴前奏
+      const tagChipHit = target ? target.closest<HTMLElement>('[data-tag-filter]') : null;
+      if (tagChipHit && handlers.onFilterByTag) {
+        e.stopPropagation();
+        const tagId = tagChipHit.dataset.tagFilter;
+        if (tagId) handlers.onFilterByTag(tagId);
+        return;
+      }
       // 置顶 toggle 委托（2026-11-11 FR1）：data-pin-btn 命中即派发，不逐条绑
       const pinHit = target ? target.closest('[data-pin-btn]') : null;
       if (pinHit) {
@@ -635,6 +681,20 @@ function renderHistory(
         if (itemEl && itemEl._itemData && handlers.onToggleTodo) handlers.onToggleTodo(itemEl._itemData);
         return;
       }
+      // 备注编辑（2026-12-16 手边面板）：data-note-btn 命中即派发
+      const noteHit = target ? target.closest('[data-note-btn]') : null;
+      if (noteHit) {
+        const itemEl = noteHit.closest('.item') as (HTMLElement & { _itemData?: ClipboardItem }) | null;
+        if (itemEl && itemEl._itemData && handlers.onEditNote) handlers.onEditNote(itemEl._itemData);
+        return;
+      }
+      // 回收站恢复（2026-12-16）：data-restore-btn 命中即派发
+      const restoreHit = target ? target.closest('[data-restore-btn]') : null;
+      if (restoreHit) {
+        const itemEl = restoreHit.closest('.item') as (HTMLElement & { _itemData?: ClipboardItem }) | null;
+        if (itemEl && itemEl._itemData && handlers.onRestore) handlers.onRestore(itemEl._itemData);
+        return;
+      }
       if (!target || !target.closest('[data-load-more]')) return;
       pageRendered = Math.min(pageRendered + PAGE_SIZE, (pageHistoryRef || []).length);
       if (pageListRef && pageHistoryRef && pageCtxRef && pageHandlersRef) {
@@ -645,8 +705,10 @@ function renderHistory(
       const target = e.target as HTMLElement | null;
       if (target && target.closest('.actions')) return;
       if (target && target.closest('.expand-btn')) return;
+      // 条目标签 chip（2026-12-17）：点标签是筛选手势，双击也不得落到「双击粘贴」
+      if (target && target.closest('[data-tag-filter]')) return;
       // 剪贴板转 Todo（2026-12-01）：todo 控件的双击不得落到「双击粘贴」主手势
-      if (target && target.closest('[data-todo-add], [data-todo-ignore], [data-todo-check], .auto-todo-hint, .manual-todo-btn, .todo-sensitive-confirm')) return;
+      if (target && target.closest('[data-todo-add], [data-todo-ignore], [data-todo-check], .auto-todo-hint, .manual-todo-btn, .todo-sensitive-confirm, [data-note-btn], [data-restore-btn]')) return;
       // 图片缩略图 250ms lightbox 定时器取消（2026-11-30）：双击=粘贴，
       // 单击放大不触发（与 file-link 同款防双击冲突模式）
       const imgLink = target ? target.closest<HTMLElement & { _lightboxTimer?: number | null }>('.image-lightbox-link') : null;
@@ -750,6 +812,24 @@ function renderHistory(
       countEl.title = (ctx.t('timesCopied') || '已复制 {n} 次').replace('{n}', String(copyCount));
       meta.appendChild(countEl);
     }
+    // 用户备注（2026-12-16 手边面板）：挂条目、全视图可见。
+    // 有备注时显示 📝 chip（回收站视图只读）；无备注时在非回收站视图显示一个轻量「+备注」入口。
+    if (item.note) {
+      const noteEl = document.createElement('span');
+      noteEl.className = 'item-note-chip' + (ctx.isTrash ? '' : ' editable');
+      if (!ctx.isTrash) noteEl.setAttribute('data-note-btn', '');
+      noteEl.textContent = '📝 ' + (item.note.length > 24 ? item.note.slice(0, 24) + '…' : item.note);
+      noteEl.title = item.note + (ctx.isTrash ? '' : '\n点击编辑备注');
+      meta.appendChild(noteEl);
+    } else if (!ctx.isTrash) {
+      const addNoteEl = document.createElement('button');
+      addNoteEl.className = 'item-note-add';
+      addNoteEl.setAttribute('data-note-btn', '');
+      addNoteEl.type = 'button';
+      addNoteEl.textContent = '+备注';
+      addNoteEl.title = '为这条添加备注';
+      meta.appendChild(addNoteEl);
+    }
     // 悬停查看完整入库时间（列表内只显日期+时分秒，跨天条目日期已可见）
     meta.title = new Date(item.timestamp).toLocaleString(undefined, { hour12: false });
 
@@ -829,9 +909,9 @@ function renderHistory(
     });
 
     const delBtn = document.createElement('button');
-    delBtn.className = 'del-btn';
+    delBtn.className = 'del-btn' + (ctx.isTrash ? ' purge-btn' : '');
     delBtn.textContent = '\uE74D'; // MDL2 Delete
-    delBtn.title = '删除该条目';
+    delBtn.title = ctx.isTrash ? '永久删除（不可恢复）' : '删除该条目';
     delBtn.addEventListener('click', async (e: Event) => {
       e.stopPropagation();
       if (handlers.onRemove) await handlers.onRemove(item);
@@ -839,6 +919,20 @@ function renderHistory(
 
     const actions = document.createElement('div');
     actions.className = 'actions';
+    // 回收站视图（2026-12-16）：恢复按钮置前（主操作），删除按钮为永久删除
+    if (ctx.isTrash) {
+      const restoreBtn = document.createElement('button');
+      restoreBtn.className = 'restore-btn';
+      restoreBtn.setAttribute('data-restore-btn', '');
+      restoreBtn.type = 'button';
+      restoreBtn.textContent = '\uE7C3'; // MDL2 Undo
+      restoreBtn.title = '恢复到剪贴板';
+      restoreBtn.addEventListener('click', (e: Event) => {
+        e.stopPropagation();
+        if (handlers.onRestore) handlers.onRestore(item);
+      });
+      actions.appendChild(restoreBtn);
+    }
     actions.appendChild(copyBtn);
 
     // 链接条目：操作区增加「🌐 打开」/「提取链接」按钮（方案 A）
