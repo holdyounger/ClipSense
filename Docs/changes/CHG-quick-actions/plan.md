@@ -1,5 +1,7 @@
 # 实施顺序
 
+Ubuntu 26.04 上 Electron 启动时因 SUID helper 权限中止。仅为 CI 安装的 Electron 可执行文件允许用户命名空间，使用 Chromium 原生 namespace 沙箱。检查工作流结构并以 GitHub Actions 实跑验证。
+
 PR 验证沿用项目构建入口准备 OCR 语言资源，Ubuntu 的 Electron 测试使用 Xvfb 和中文字体。核对独立工作树 E2E 结果及远端 main 基线后提交本需求，合并和发布另行处理。
 
 工作目录交接按 dae94e0 基线区分独占文件和共享文件。先保存可恢复的原始副本，核对主树与目标路径、暂存区和文件散列，按片段拆分 index.ts、preload.ts，目标验证后才移除主树对应增量。原安装包和截图保留在原位置，便于追溯。恢复时按文件和片段反向合并，不覆盖后续工作。

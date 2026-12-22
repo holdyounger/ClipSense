@@ -45,6 +45,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb xauth fonts-noto-cjk
 
+      - name: Enable Chromium user namespace sandbox for Electron
+        shell: bash
+        run: |
+          # Ubuntu restricts unprivileged user namespaces. Scope the exception to this binary.
+          if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0) == 1 ]]; then
+            electron="$GITHUB_WORKSPACE/node_modules/electron/dist/electron"
+            test -x "$electron"
+            sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          profile clipsense-electron "$electron" flags=(unconfined) {
+            userns,
+          }
+          EOF
+          fi
+
       - name: Run unit and Electron media tests
         run: xvfb-run -a node --test --test-concurrency=1 tests/*.test.js
 

@@ -1,5 +1,6 @@
 id: CHG-quick-actions
 status: verifying
+ci_regression: GitHub Actions 51027317025，Ubuntu 26.04 的 Electron 在进入 OCR 前因 SUID sandbox helper 中止，2024/2025 通过，退出 1。
 owner: WisCode
 workspace_policy: 按用户要求隔离快捷操作，保留 main 其他工作。详见 spec 与 plan 的工作目录交接。
 baseline: main dae94e0 v1.0.29，保留 index、main、preload、view-shortcut 与文档等本地差异
