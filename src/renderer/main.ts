@@ -104,6 +104,7 @@ interface Window {
     /** 运行平台（darwin / win32 / linux） */
     platform: string;
     getHistory: () => Promise<MainHistoryItem[]>;
+    searchHistory?: (query: string, ids: string[]) => Promise<{ids: string[]; covered: number; total: number}>;
     /** 习惯常用面板（2026-12-16） */
     getFrequent: () => Promise<{
       items: MainHistoryItem[];
@@ -219,6 +220,7 @@ let isPinned = false;
 let countdownInterval: ReturnType<typeof setInterval> | null = null;
 let searchQuery = '';
 let fullHistory: MainHistoryItem[] = []; // 完整历史（未过滤）
+let semanticRequest: { history: MainHistoryItem[]; key: string; ids: string[] } | null = null;
 
 // ========== 自动打标签（2026-09-09） ==========
 const tagFilterEl = document.getElementById('tagFilter');
@@ -1558,8 +1560,18 @@ function applyTagAndSearchFilter(input: MainHistoryItem[]): MainHistoryItem[] {
     textQ = '';
   }
 
-  // 条件交集：date:（若在）∩ #tag（若在）∩ 内容/时间/标签名子串（若在）
-  return list.filter(item => {
+  // 上一个完整自然周，按本地日历运算，跨月及夏令时仍以周一零点为界。
+  const previousWeek = /^上周(?:的|\s+)(.+)$/.exec(textQ);
+  if (previousWeek) {
+    textQ = previousWeek[1].trim();
+    const monday = new Date();
+    monday.setHours(0, 0, 0, 0);
+    const end = monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7);
+    const start = monday.setDate(monday.getDate() - 7);
+    list = list.filter(item => item.timestamp >= start && item.timestamp < end);
+  }
+
+  const scoped = list.filter(item => {
     if (dateCond) {
       if (dateCond.key) {
         if (itemDayKey(item.timestamp) !== dateCond.key) return false;
@@ -1574,7 +1586,10 @@ function applyTagAndSearchFilter(input: MainHistoryItem[]): MainHistoryItem[] {
         if (!item.tags.includes(tid)) return false;
       }
     }
-    if (!textQ) return true;
+    return true;
+  });
+  if (!textQ) return scoped;
+  const literal = scoped.filter(item => {
     const text = (item.text || item.preview || item.name || '').toLowerCase();
     if (text.includes(textQ)) return true; // 内容命中（OR 第一支）
     // 标签名命中（2026-09-11 标签搜索）：搜「验证码」能出 otp 标签条目，即使正文不含
@@ -1590,6 +1605,31 @@ function applyTagAndSearchFilter(input: MainHistoryItem[]): MainHistoryItem[] {
       `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
     return fullTime.includes(textQ);
   });
+  if (!window.clipboardAPI.searchHistory || activePanel !== 'clipboard' ||
+      textQ.length < 2 || textQ.length > 512 || scoped.length === literal.length) return literal;
+
+  const exact = new Set(literal);
+  const candidates = scoped.filter(item => !exact.has(item));
+  const ids = candidates.map(item => item.id);
+  const key = JSON.stringify([q, ids]);
+  if (semanticRequest?.history !== fullHistory || semanticRequest.key !== key) {
+    const request = { history: fullHistory, key, ids: [] as string[] };
+    semanticRequest = request;
+    const originalQuery = searchQuery;
+    void window.clipboardAPI.searchHistory(textQ, ids).then(result => {
+      if (request !== semanticRequest || request.history !== fullHistory ||
+          originalQuery !== searchQuery || activePanel !== 'clipboard' || !result.ids.length) return;
+      request.ids = result.ids;
+      renderActiveList(filterHistory(fullHistory));
+      updateStats();
+    }).catch(() => { /* IPC 不可用时保留关键词结果 */ });
+  }
+  const byId = new Map(candidates.map(item => [item.id, item]));
+  for (const id of semanticRequest.ids) {
+    const extra = byId.get(id);
+    if (extra) literal.push(extra);
+  }
+  return literal;
 }
 
 /**
@@ -1610,8 +1650,10 @@ function filterHistory(history: MainHistoryItem[]): MainHistoryItem[] {
   // 五维度交集（2026-12-07 扩展）：类型 ∧ 时间段 ∧ 置顶 ∧ 标签 ∧ 搜索词
   const passing = visible.filter(item =>
     matchesTypeFilter(item) && matchesTimeFilter(item) && matchesPinnedFilter(item));
-  const pinned = applyTagAndSearchFilter(passing.filter((i) => i.pinned));
-  const normal = applyTagAndSearchFilter(passing.filter((i) => !i.pinned));
+  if (semanticRequest && (semanticRequest.history !== history || !searchQuery)) semanticRequest = null;
+  const matches = applyTagAndSearchFilter(passing);
+  const pinned = matches.filter(i => i.pinned);
+  const normal = matches.filter(i => !i.pinned);
   return pinned.concat(normal);
 }
 
@@ -2594,6 +2636,7 @@ searchInput.addEventListener('input', () => {
   // 输入回显同步保留在防抖之外（perf-opt.dom.test.js S1 守卫：searchQuery
   // 赋值必须即时，否则输入框与过滤态脱钩）
   searchQuery = searchInput.value;
+  semanticRequest = null;
   // 搜索防抖（2026-11-02 性能优化 T1）：每键敲击不触发全量过滤+DOM 重建，
   // 停顿 150ms 后统一执行（setTimeout 系，perf-opt harness 假计时器可测）
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
