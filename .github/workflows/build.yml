@@ -37,17 +37,16 @@ jobs:
         run: npx tsc --noEmit
 
       # L3 第③步纪律：测试前必须先编译（防「跑旧 dist 假绿」）
-      - name: Compile TypeScript
-        shell: bash
-        run: npx tsc
+      - name: Compile and prepare assets including offline OCR
+        run: npm run build:ts
 
-      - name: Copy assets to dist
-        shell: bash
-        run: node scripts/copy-assets.js
+      - name: Prepare Electron display and CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth fonts-noto-cjk
 
-      - name: Run unit tests
-        shell: bash
-        run: node --test tests/*.test.js
+      - name: Run unit and Electron media tests
+        run: xvfb-run -a node --test --test-concurrency=1 tests/*.test.js
 
   build-windows:
     name: Build (Windows)

@@ -220,6 +220,9 @@ interface PasteToResult {
 /** pasteTo 参数（key 缺省 ctrl-v） */
 interface PasteToOptions {
   key?: 'ctrl-v' | 'shift-insert';
+  /** 快捷操作在修饰键松开后检查目标，投递前同步回写并复核。 */
+  beforeRestore?: () => boolean;
+  beforeSend?: () => boolean;
 }
 
 /** 惰性绑定：首次 pasteTo/captureForeground 时 require koffi + load user32 */
@@ -227,7 +230,7 @@ class PasteBridge {
   /** 惰性绑定：首次 pasteTo/captureForeground 时 require koffi + load user32 */
   private _ready = false;
   /** pasteTo 在途标记（异步等待后的并发守卫，见 pasteTo 头部说明） */
-  private _pasting = false;
+  private static _pasting = false;
 
   constructor() {
     // 惰性绑定：首次 pasteTo/captureForeground 时 require koffi + load user32
@@ -354,6 +357,17 @@ class PasteBridge {
     }
   }
 
+  /** 只接受已知进程的可见窗口，0 表示无法核实。 */
+  windowPid(hwnd?: number): number {
+    if (!IS_WIN) return 0;
+    this._ensure();
+    if (!_user32) return 0;
+    const h = hwnd ?? Number(_user32.GetForegroundWindow());
+    if (!h || !_user32.IsWindow(h) || !_user32.IsWindowVisible(h)) return 0;
+    const pid = Buffer.alloc(4);
+    return _user32.GetWindowThreadProcessId(h, pid) ? pid.readUInt32LE() : 0;
+  }
+
   /** 窗口标题（截断 80 字符，取证用：区分同类名 Electron 窗口归属） */
   private _windowTitle(hwnd: number): string {
     try {
@@ -464,8 +478,8 @@ class PasteBridge {
   async pasteTo(hwnd: number, opts: PasteToOptions = {}): Promise<PasteToResult> {
     // 并发守卫（2026-11-26）：修饰键等待异步化后，连续双击可能重叠（旧版由
     // 同步阻塞天然串行）。重叠注入会互踩焦点与键序，宁可拒绝后一次。
-    if (this._pasting) return { ok: false, error: 'busy' };
-    this._pasting = true;
+    if (PasteBridge._pasting) return { ok: false, error: 'busy' };
+    PasteBridge._pasting = true;
     try {
       if (IS_MAC) return await this._pasteMac(opts);
       if (!IS_WIN) {
@@ -512,6 +526,7 @@ class PasteBridge {
         return { ok: false, restored: 'none', error: 'modifiers-held' };
       }
 
+      if (opts.beforeRestore && !opts.beforeRestore()) return { ok: false, error: 'target-changed' };
       // R5：前台锁定超时临时清零，用完恢复（Ditto 同款：读旧值→置 0→finally 恢复）
       const timeoutBuf = Buffer.alloc(4);
       _user32.SystemParametersInfoW(SPI_GETFOREGROUNDLOCKTIMEOUT, 0, timeoutBuf, 0);
@@ -534,7 +549,7 @@ class PasteBridge {
             const fn = _user32.GetClassNameW(fgHwnd, fb, 256);
             if (fn > 0) fgCls = fb.toString('utf16le', 0, fn * 2);
           } catch { /* ignore */ }
-          console.log('[PasteBridge] 需要切焦点: 目标=' + hwnd + '(' + this._windowTitle(hwnd) + ') 当前前台=' + fgHwnd + '(' + fgCls + ')');
+          if (!opts.beforeSend) console.log('[PasteBridge] 需要切焦点: 目标=' + hwnd + '(' + this._windowTitle(hwnd) + ') 当前前台=' + fgHwnd + '(' + fgCls + ')');
 
           const fgTidVal = _user32.GetWindowThreadProcessId(fgHwnd, null);
           const tgtTidVal = _user32.GetWindowThreadProcessId(hwnd, null);
@@ -557,6 +572,7 @@ class PasteBridge {
             if (Number(_user32.GetForegroundWindow()) === hwnd) { restored = 'ok'; break; }
             this._sleep(2);
           }
+          if (restored !== 'ok' && opts.beforeSend) return { ok: false, error: 'restore-denied' };
           if (restored !== 'ok') {
             // ALT-tap 解锁重试一次（权威手法，SendInput VK_MENU）
             this._sendSingleKey(VK_LMENU, false);
@@ -586,8 +602,9 @@ class PasteBridge {
         const chord = opts.key === 'shift-insert'
           ? { mod: VK_LSHIFT, vk: VK_INSERT }
           : { mod: VK_LCONTROL, vk: VK_V };
+        if (opts.beforeSend && !opts.beforeSend()) return { ok: false, error: 'paste-aborted' };
         const sent = this._sendChord(chord.mod, chord.vk);
-        console.log('[PasteBridge] pasteTo 完成: hwnd=' + hwnd + '(' + this._windowTitle(hwnd) + ') restored=' + restored + ' sent=' + sent + ' key=' + (chord.vk === VK_V ? 'ctrl-v' : 'shift-insert'));
+        if (!opts.beforeSend) console.log('[PasteBridge] pasteTo 完成: hwnd=' + hwnd + '(' + this._windowTitle(hwnd) + ') restored=' + restored + ' sent=' + sent + ' key=' + (chord.vk === VK_V ? 'ctrl-v' : 'shift-insert'));
         if (!sent || sent < 4) {
           return { ok: false, restored, error: 'sendinput-failed' };
         }
@@ -599,7 +616,7 @@ class PasteBridge {
     } catch (err) {
       return { ok: false, error: (err as Error).message };
     } finally {
-      this._pasting = false;
+      PasteBridge._pasting = false;
     }
   }
 
@@ -639,14 +656,18 @@ class PasteBridge {
         if (src) _mac.CFRelease(src);
         return { ok: false, error: 'event-create-failed' };
       }
-      _mac.CGEventSetFlags(down, CG_FLAG_COMMAND);
-      _mac.CGEventSetFlags(up, CG_FLAG_COMMAND);
-      _mac.CGEventPost(CG_HID_EVENT_TAP, down);
-      this._sleep(12);
-      _mac.CGEventPost(CG_HID_EVENT_TAP, up);
-      _mac.CFRelease(down);
-      _mac.CFRelease(up);
-      if (src) _mac.CFRelease(src);
+      try {
+        _mac.CGEventSetFlags(down, CG_FLAG_COMMAND);
+        _mac.CGEventSetFlags(up, CG_FLAG_COMMAND);
+        if (opts.beforeSend && !opts.beforeSend()) return { ok: false, error: 'paste-aborted' };
+        _mac.CGEventPost(CG_HID_EVENT_TAP, down);
+        this._sleep(12);
+        _mac.CGEventPost(CG_HID_EVENT_TAP, up);
+      } finally {
+        _mac.CFRelease(down);
+        _mac.CFRelease(up);
+        if (src) _mac.CFRelease(src);
+      }
       console.log('[PasteBridge] pasteTo(mac) 完成: ⌘V 已投递');
       return { ok: true, restored: opts.key === 'shift-insert' ? 'mac-shift-insert' : 'mac-focus-release' };
     } catch (err) {

@@ -1,0 +1,87 @@
+id: CHG-quick-actions
+status: verifying
+owner: WisCode
+workspace_policy: 按用户要求隔离快捷操作，保留 main 其他工作。详见 spec 与 plan 的工作目录交接。
+baseline: main dae94e0 v1.0.29，保留 index、main、preload、view-shortcut 与文档等本地差异
+source: ../../02-需求与方案/quick-actions-v1.2.0.md
+goal: 离线推荐、预览、确认后操作，保持原条目及复制计数
+references: [spec.md, plan.md]
+reuse_decision: extend 现有 tag-utils、面板、剪贴板监听及 paste-bridge，新增临时任务和离线语言资源
+impact:
+  direct: [main, renderer, preload, tag-utils, electron-builder]
+  transitive: [焦点, 手边, 历史, 自动隐藏, 安装包]
+acceptance:
+  - 原方案统一验收清单，处理器用 node:test，任务和监听用 IPC 与边界测试，面板用 Electron 实测
+  - 安装包断网、性能、系统窗口与权限按 spec.md 平台矩阵
+test_scope:
+  full_suite_trigger: 用户指定公共路径全量回归
+rollback: 仅撤销本次增量和依赖变更，恢复之前的构建，不更改历史格式
+document_exit: 原方案维护长期契约，此记录保留实测证据和未验证项
+environment: Windows 11 10.0.26300 x64，i9-13900H，Node 22.23.1，npm 10.9.8，Electron 28.3.3，命令在项目根目录执行
+dependencies:
+  - Tesseract.js 6.0.1、core 6.1.2、chi_sim 标准包、eng best_int，构建时从本地 npm 包复制语言资源
+  - qrcode、jsQR、pngjs，版本见 package-lock.json
+verification:
+  - stage: Red
+    evidence: |
+      tests/quick-panel.electron.cjs 原版退出 1，4 条记录没有闪电入口。node --test tests/quick-actions.test.js 原版退出 1，缺少 qa:list。
+      文本新增用例初次失败含缺少开发者工具、JSON 错误位置偏移、混合换行、Excel 引号与文件 URI。媒体增加到三张样本后轻量中文模型误识别，改用标准包。
+      回写 Red 包括无独立写入接口、剪贴板读回失败后重复归档、发键前回调返回 false 未停止。前台 IPC 取消竞态 Red 在粘贴等待时仍写回。
+  - stage: 模块验证
+    evidence: |
+      分模块 tsc 隔离构建后 node --test 对应 quick-text 9/9、quick-media 4/4、quick-paste-write 与 clipboard-monitor.behavior 57/57、quick-paste-target 与 paste-bridge.behavior 58/58，均退出 0。系统接口采用可控桩。
+      22528 字符混合空白样本，20 次纯函数测量，space-both 最大 0.621 ms，unique 0.861 ms，stats 1.155 ms。仅处理器耗时。
+      Windows 前一候选的 Electron 面板夹具 ocr-edit2 退出 0，菜单 32.2 ms。测试使用真实预加载、IPC、渲染、OCR 和 Canvas，注入测试历史、写入接收器与保存目标，未操作个人剪贴板。
+      初次打包的 app.asar 媒体测试退出 0，初始化 1194 ms，冷识别总计 1322 ms，热识别 57 ms。Chromium 主机解析禁用，不等同于物理断网。
+  - stage: 回归定位
+    evidence: |
+      npm test 退出 1，2089/2095。整合 before-quit 后串行回归退出 1，2096/2097，剩余 64 KB 混合打标 8.40 ms。期间同工作区出现搜索和更新窗口测试，测试总数随之变化。
+      加入失效检查后在途取消断言转绿。tag-utils 定向 259/259 退出 0，完整串行回归 2096/2097 退出 1，混排耗时 8.75 ms。进一步减少编码串正则的重复匹配，未调整任何阈值。
+review: |
+  独立评审 2 项高优先级、4 项中优先级，复核新增 1 项并发取消。已处理原生复制、敏感遮挡、捕获目标时机、返回释放、Enter、空白行计数、取消后拒绝写出，二次源码复核通过。
+  安全自查覆盖主面板和主框架校验、任务序号、输入白名单、纯文本展示、用户选定保存路径与扩展名、未自动打开识别链接。目标失效与系统授权仍需实机验证。
+results:
+  full_suite:
+    command: npm run build:ts 后 node --test --test-concurrency=1 tests/*.test.js
+    exit_code: 0
+    evidence: 2097/2097，零跳过，132924 ms。混排 64 KB 3.08 ms、无 @ 长串 1.13 ms、base64 1.39 ms、hex 0.96 ms。记录 temp/qa-win120/serial-candidate.log
+    scope: 此次全量在语言包解压优化前。之后对受影响的媒体、面板和打包测试单独验证。
+  packaging:
+    command: npm run build:ts，node --test tests/quick-media*.test.js，electron-builder --win --publish never --config.directories.output=temp/qa-win120-offline
+    exit_code: 0
+    evidence: 4/4。运行时解压版包内冷初始化 6427 ms 超标，改为构建时解压同一模型后开发构建冷初始化 1406 ms，热识别 127 ms。git diff --check 指定已改跟踪文件退出 0。
+    installer: temp/qa-win120-offline/ClipSense Setup 1.2.0.exe
+    size_bytes: 209514257
+    sha256: EDC6C2A4A02EC12462FDDDB3B41218AEAB19B63BC6A90188CEEADFF7277B8AB0
+    asar_sha256: ACD26151C741C6E66488FB92049661DB79039F48A60C67DBDFBA36D2FD4A821D
+  packaged_media:
+    command: CLIPSENSE_MEDIA_BUILD 指向上述 win-unpacked/resources/app.asar/dist 的绝对路径，node --test tests/quick-media-electron.test.js
+    exit_code: 0
+    evidence: |
+      Electron 实际读取 ASAR 和解包目录中的 Worker、WASM、模型。Chromium 解析规则 MAP * ~NOTFOUND。冷初始化 1210 ms，总计 1521 ms，热识别 148 ms。取消、重试、串行复用、WebP 回转与 JPEG/PNG 转换通过。
+      Windows 微软雅黑 42 px，760×165，三张纯色背景中英文数字样本逐字比对，忽略空白 54/54，仅代表这组样本。
+  panel:
+    command: electron tests/quick-panel.electron.cjs <visual_root> offline120
+    exit_code: 0
+    evidence: 菜单 43.6 ms，真实面板、预加载与 IPC。大整数、敏感遮挡、差异展示、复制保护、Enter、Esc、方向键、OCR 编辑、失效目标、WebP 保存、手边与回收站均通过。写入接收器和对话框路径为测试夹具。
+    visual_root: .wiscode/visualizations/828abc90ceb9846f61607f9d987b8340c90e50495732d81759da865b0caaee84
+    visual_review: 400×570 同数据悬停可见新增闪电，其他操作未遮挡。340×510、页面缩放 110% 手边菜单未横向溢出。切换系统浅色偏好后项目面板仍使用深色变量，不能据此判定浅色外观通过。
+    screenshots_sha256:
+      before-visible.png: 864DC94833E433BF00F952B37077070FB43F35573DB807989D5573E2450439AD
+      ocr-edit2.png: 17F5F2BB6BEA2187D50351C7F2EDBE634D5EF321245C0236ACAA6BF8AD7982D1
+      clip-120-final.png: 5658A39254F8C25C4C7D066596DA448F4BB65AD3E852FAA9A8C97756F2FE902C
+      candidate-ui-narrow.png: D2FB1D475118883399BD7E43AF1356E3158E614E3C34CEA1DA44B817E942AC26
+      candidate-ui-preview.png: 876039E53F285EC6F4096338EAF74D4A19DE6D224ABDBE1BCF10E92975832ED7
+remaining:
+  - Windows 11 部分实测。安装后物理断网、跨外部应用的系统剪贴板与发键、目标切窗和紧随外部复制、系统保存对话框、深浅主题与多系统缩放、全局快捷键和桌宠联动仍需在隔离桌面按原清单实测。
+  - Windows 10、macOS x64 与 arm64 均 not_evaluated，缺对应系统。分别在目标环境构建安装，验证 AX 授权前后及以上场景。
+  - 迁移前的安装包为当前共享工作树构建，包含并行的本地搜索等修改，仅作测试候选。
+
+isolated_workspace:
+  path: clipboard-spike-quick-actions-v1.2.0
+  branch: feat/quick-actions-v1.2.0
+  base: dae94e039af192c407158ac4742f4023d506b4f2
+  source: clipboard-spike
+  migration: 7 个独占文件、2 个共享文件的 6 个片段及 19 个新增文件，目标逐字节核验后移除源增量，主树其余内容已比对。规范与需求文档作为共享上下文保留。
+  verification: npm ci --ignore-scripts 后单独安装 Electron，npm run build:ts 退出 0。node --test --test-concurrency=1 定向覆盖 quick-actions、quick-text、quick-paste、quick-media、main-window-close、todo-reminder-main、clipboard-monitor、paste-bridge，188/188 退出 0。Electron quick-panel.electron.cjs isolated 退出 0，菜单 35.5 ms。git diff --check 退出 0。
+  evidence: 上述 results 中的全量、安装包和截图证据属于迁移前的共享目录。新树未重打安装包，控制台测试日志为 migration-verify.log。源目录 temp/qa-migration-dae94e0/verified-original 保留迁移前副本。
