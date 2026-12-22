@@ -82,6 +82,27 @@ function cosine(a: Float32Array, b: Float32Array): number {
   return dot;
 }
 
+function vectorKey(text: string): string {
+  return crypto.createHash('sha256').update(MODEL_VERSION + '\0' + text).digest('hex');
+}
+
+interface SearchItem {
+  id: string;
+  type?: string;
+  origin?: string;
+  text?: string;
+  tags?: string[] | null;
+}
+
+// 短查询的主题相似度可能掩盖用途差异，只对语义扩展项做负向过滤。
+function matchesIntent(query: string, text: string): boolean {
+  if (/流程|步骤|手续/.test(query) && /金额|[¥￥]|\d\s*元/.test(text)
+      && !/提交|申请|审批|填写|上传|步骤|流程|办理|审核/.test(text)) return false;
+  if (/命令|脚本|指令/.test(query) && /会议|纪要|周会|例会/.test(text)
+      && !/执行|运行|命令行|[`$]|\s--?\w/.test(text)) return false;
+  return true;
+}
+
 class SemanticEngineImpl {
   private enabled = true;
   private tagOptions: { enabled?: boolean; semanticTagsEnabled?: boolean; tags?: Record<string, boolean> } | null = null;
@@ -200,7 +221,7 @@ class SemanticEngineImpl {
 
   /** 文本 → 512 维 L2 归一化向量（带缓存；后续标签/检索复用同一份） */
   async embed(text: string): Promise<Float32Array> {
-    const key = crypto.createHash('sha256').update(MODEL_VERSION + '\0' + text).digest('hex');
+    const key = vectorKey(text);
     const cached = this.cache.get(key);
     if (cached) return cached;
     const session = await this.ensureSession();
@@ -211,6 +232,35 @@ class SemanticEngineImpl {
     }
     this.cache.set(key, vector);
     return vector;
+  }
+
+  /** 仅以本次仍可见的历史为候选，不持有 ID 索引，不在搜索时批量编码历史。 */
+  async search(query: string, items: SearchItem[]) {
+    const result = { ids: [] as string[], covered: 0, total: items.length };
+    if (!this.enabled || query.length < 2 || query.length > MAX_TEXT_CHARS) return result;
+    const candidates: Array<{id: string; vector: Float32Array}> = [];
+    for (const {id, type, origin, text, tags} of items) {
+      if (origin === 'manual' || (type !== 'text' && type !== 'rich-text') ||
+          !text || !this.shouldAnalyze(text, tags)) continue;
+      const vector = this.cache.get(vectorKey(text));
+      if (!vector) continue;
+      result.covered++;
+      if (matchesIntent(query, text)) candidates.push({id, vector});
+    }
+    if (!candidates.length) return result;
+    try {
+      // 查询不占用历史向量缓存，避免频繁输入逐出已收录条目。
+      const target = await this.embedInto(await this.ensureSession(), query);
+      if (this.enabled) {
+        result.ids = candidates.map(({id, vector}) => ({id, score: cosine(target, vector)}))
+          .filter(hit => hit.score >= 0.60)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 5).map(hit => hit.id);
+      }
+    } catch {
+      // 不记录查询或正文，调用方保留原搜索。
+    }
+    return result;
   }
 
   private async ensurePrototypes(): Promise<Record<string, PrototypeGroup>> {

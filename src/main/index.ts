@@ -3205,6 +3205,10 @@ window.__clipSenseBarHover = function (on) {
       );
     });
 
+    const { searchHistory } = require('./history-search') as typeof import('./history-search');
+    ipcMain.handle('search-history', (_event, query: unknown, ids: unknown) =>
+      searchHistory(query, ids, () => this.monitor.getHistory()));
+
     // 习惯常用面板（2026-12-16）：按 copy/paste 习惯 + 语义聚类组装 Top-N 常贴条目。
     // 语义向量不可用时（模型未就绪/未加载/异常）回退纯 frecency 排序，面板照常可用。
     ipcMain.handle('get-frequent', async () => {

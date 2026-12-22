@@ -114,6 +114,8 @@ const clipboardAPI = {
   // ========== 历史 ==========
   getHistory: (): Promise<PreloadHistoryItem[]> =>
     ipcRenderer.invoke('get-history') as Promise<PreloadHistoryItem[]>,
+  searchHistory: (query: string, ids: string[]) =>
+    ipcRenderer.invoke('search-history', query, ids) as Promise<{ids: string[]; covered: number; total: number}>,
   /** 习惯常用面板（2026-12-16）：常贴 Top-N + 语义簇 + 冷启动标记 */
   getFrequent: (): Promise<{
     items: PreloadHistoryItem[];
