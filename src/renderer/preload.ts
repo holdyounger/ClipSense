@@ -19,6 +19,7 @@
 
 /** electron ipcRenderer 子集（preload 沙箱可用） */
 interface PreloadIpcRenderer {
+  removeListener: (channel:string, listener:(event:unknown,data:unknown)=>void)=>void;
   invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
   send: (channel: string, ...args: unknown[]) => void;
   on: (channel: string, listener: (event: unknown, ...args: unknown[]) => void) => void;
@@ -104,6 +105,17 @@ function subscribe<T>(
 
 /** 剪贴板 API 完整契约（先组装为常量再整体 expose——与 .js 内联字面量行为等价） */
 const clipboardAPI = {
+  getQuickActions: (id:string)=>ipcRenderer.invoke('qa:list',id),
+  runQuickAction: (token:string,seq:number,id:string,params:unknown)=>ipcRenderer.invoke('qa:run',token,seq,id,params),
+  cancelQuickAction: (token:string,seq?:number)=>ipcRenderer.invoke('qa:cancel',token,seq),
+  copyActionResult: (token:string,seq:number,text?:string)=>ipcRenderer.invoke('qa:copy',token,seq,text),
+  pasteActionResult: (token:string,seq:number,text?:string)=>ipcRenderer.invoke('qa:paste',token,seq,text),
+  saveActionResult: (token:string,seq:number)=>ipcRenderer.invoke('qa:save',token,seq),
+  onActionProgress: (cb:(data:unknown)=>void)=>{
+    const listener=(_:unknown,data:unknown)=>cb(data);
+    ipcRenderer.on('qa:progress',listener);
+    return ()=>ipcRenderer.removeListener('qa:progress',listener);
+  },
   /** 运行平台（渲染层用于 ⌘/Ctrl 文案与快捷键判定；sandbox preload 提供 process.platform） */
   platform: process.platform,
   // ========== 内置背景图案 ==========

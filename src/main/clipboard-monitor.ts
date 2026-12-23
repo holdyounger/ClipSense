@@ -56,6 +56,7 @@ interface ElectronNativeImageLike {
   isEmpty: () => boolean;
   getSize: () => { width: number; height: number };
   toDataURL: () => string;
+  toBitmap?: () => Buffer;
   /** .js 原版即按可选用法书写（img.toPNG ? ... : 0） */
   toPNG?: () => Buffer;
 }
@@ -393,7 +394,7 @@ class ClipboardMonitor {
    * 空内容口径（2026-12-04 空条目修复）：纯不可见字符的文本、无可见内容的 HTML 壳
    * （<br> / &nbsp; / 空 div）一律按 empty 返回，不进归档；纯空白文本仍是有效内容。
    */
-  /** Win32 GetClipboardSequenceNumber 惰性绑定（非 win32/失败 → null，退回全读路径） */
+  /** Windows 和 macOS 的系统剪贴板版本，绑定失败时退回内容比对。 */
   _getClipboardSeq(): number | null {
     if (!this._clipSeqInit) {
       this._clipSeqInit = true;
@@ -403,10 +404,26 @@ class ClipboardMonitor {
           const user32 = koffi.load('user32.dll');
           const fn = user32.func('int __stdcall GetClipboardSequenceNumber()');
           this._clipSeqFn = () => fn();
+        } else if (process.platform === 'darwin') {
+          const objc = require('koffi').load('/usr/lib/libobjc.A.dylib');
+          const getClass = objc.func('void *objc_getClass(const char *name)');
+          const selector = objc.func('void *sel_registerName(const char *name)');
+          const send = objc.func('void *objc_msgSend(void *receiver, void *selector)');
+          const count = objc.func('intptr_t objc_msgSend(void *receiver, void *selector)');
+          const cls = getClass('NSPasteboard');
+          const general = selector('generalPasteboard');
+          const change = selector('changeCount');
+          if (cls && general && change) this._clipSeqFn = () => {
+            const board = send(cls, general);
+            return board ? Number(count(board, change)) : NaN;
+          };
         }
       } catch (_) { this._clipSeqFn = null; }
     }
-    return this._clipSeqFn ? this._clipSeqFn() : null;
+    try {
+      const seq = this._clipSeqFn?.();
+      return seq !== undefined && Number.isSafeInteger(seq) && seq !== 0 ? seq : null;
+    } catch { return null; }
   }
 
   _readClipboard(): ClipboardReadResult {
@@ -859,6 +876,63 @@ class ClipboardMonitor {
       }
       default:
         return null;
+    }
+  }
+
+  /**
+   * 快捷结果只回写，不更新条目、使用次数或历史。仅跳过本次写入的版本，
+   * 不开启定时抑制，允许下一次外部复制（即使内容相同）立即进入轮询。
+   */
+  writeActionResult(result: { text?: string; image?: string }): boolean {
+    let image: ElectronNativeImageLike | undefined;
+    let pending = false;
+    try {
+      if (typeof result.text === 'string' && result.image === undefined) {
+        if (result.text.includes('\0')) return false;
+        clipboard.writeText(result.text);
+      } else if (typeof result.image === 'string' && result.text === undefined
+          && result.image.startsWith('data:image/png;base64,')) {
+        image = nativeImage.createFromDataURL(result.image);
+        if (image.isEmpty()) return false;
+        clipboard.writeImage(image);
+      } else return false;
+
+      pending = true;
+      this._suppressUntil = 0;
+      const seq = this._getClipboardSeq();
+      let baseline: string;
+      if (image) {
+        const current = clipboard.readImage();
+        if (!current || current.isEmpty()) return false;
+        const pixels = (img: ElectronNativeImageLike) => img.toBitmap?.() ?? img.toPNG?.();
+        const expected = pixels(image), actual = pixels(current);
+        if (!expected || !actual || !expected.equals(actual)
+            || image.getSize().width !== current.getSize().width
+            || image.getSize().height !== current.getSize().height) return false;
+        baseline = seq === null ? current.toDataURL() : '';
+      } else {
+        const text = clipboard.readText();
+        if (text !== result.text) return false;
+        const files = seq === null ? this._parseFileUriText(text) : [];
+        baseline = files.length ? files.map(f => f.uri).join('\n') : text;
+      }
+      // 读取期间被外部覆盖，拒绝注入，不把他人的内容标为自己的写入。
+      if (seq !== this._getClipboardSeq()) return false;
+      this._lastClipSeq = seq ?? -1;
+      this._lastHash = seq === null ? this._hash(baseline) : null;
+      pending = false;
+      return true;
+    } catch { return false; }
+    finally {
+      // 回写后读回失败：下次轮询仅忽略本次预期内容，不能直接忽略未知版本。
+      if (pending) {
+        const files = result.text ? this._parseFileUriText(result.text) : [];
+        const expected = files.length ? files.map(f => f.uri).join('\n') : result.text ?? result.image!;
+        this._lastHash = this._hash(expected);
+        if (image) {
+          try { this._lastHash = this._hash(image.toDataURL()); } catch { /* 保留输入指纹 */ }
+        }
+      }
     }
   }
 

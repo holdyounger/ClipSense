@@ -52,3 +52,11 @@ diag-stage*.js
 .openclaw
 .wiscode
 .wisharness
+
+# v1.2.0 快捷操作需求及验收记录
+!/Docs/02-需求与方案/
+/Docs/02-需求与方案/*
+!/Docs/02-需求与方案/quick-actions-v1.2.0.md
+!/Docs/changes/
+/Docs/changes/*
+!/Docs/changes/CHG-quick-actions/

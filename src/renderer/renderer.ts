@@ -919,6 +919,19 @@ function renderHistory(
 
     const actions = document.createElement('div');
     actions.className = 'actions';
+    if (!ctx.isTrash && typeof openQuickPanel === 'function') {
+      const trigger = document.createElement('button');
+      trigger.type = 'button';
+      trigger.className = 'quick-trigger';
+      trigger.title = '快捷操作';
+      trigger.setAttribute('aria-label', trigger.title);
+      trigger.setAttribute('aria-haspopup', 'dialog');
+      trigger.addEventListener('click', e => {
+        e.stopPropagation();
+        void openQuickPanel(item.id, trigger);
+      });
+      actions.appendChild(trigger);
+    }
     // 回收站视图（2026-12-16）：恢复按钮置前（主操作），删除按钮为永久删除
     if (ctx.isTrash) {
       const restoreBtn = document.createElement('button');

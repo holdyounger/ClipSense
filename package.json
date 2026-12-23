@@ -1,6 +1,6 @@
 {
   "name": "clipboard-spike",
-  "version": "1.0.29",
+  "version": "1.2.0",
   "description": "剪贴板程序可行性 spike demo —— 验证：剪贴板轮询监听 → 面板展示 → 点击回写",
   "main": "dist/main/index.js",
   "scripts": {
@@ -8,7 +8,7 @@
     "start": "electron .",
     "prestart:dev": "npm run build:ts && node scripts/check-koffi.cjs",
     "start:dev": "set NODE_ENV=development&& electron .",
-    "build:ts": "tsc && node scripts/copy-assets.js",
+    "build:ts": "tsc && node scripts/copy-assets.js && node dist/main/quick-media-assets.js",
     "test": "node --test tests/*.test.js",
     "build": "npm run build:ts && electron-builder",
     "build:win": "npm run build:ts && electron-builder --win",
@@ -30,8 +30,15 @@
   "dependencies": {
     "@huggingface/tokenizers": "^0.2.0",
     "@pixiv/three-vrm": "^3.5.5",
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
+    "jsqr": "1.4.0",
     "koffi": "^3.1.6",
     "onnxruntime-web": "^1.31.1",
+    "pngjs": "7.0.0",
+    "qrcode": "1.5.4",
+    "tesseract.js": "6.0.1",
+    "tesseract.js-core": "6.1.2",
     "three": "^0.186.1"
   },
   "build": {
@@ -42,11 +49,22 @@
     },
     "files": [
       "dist/**/*",
+      "!dist/main/quick-media-data/*.gz",
+      "!node_modules/@tesseract.js-data/**",
+      "!node_modules/tesseract.js-core/*.wasm.js",
       "scripts/**/*",
       "package.json",
       "README.md"
     ],
     "asarUnpack": [
+      "dist/main/quick-media-ocr.js",
+      "dist/main/quick-media-data/**",
+      "node_modules/tesseract.js/**",
+      "node_modules/tesseract.js-core/**",
+      "node_modules/wasm-feature-detect/**",
+      "node_modules/regenerator-runtime/**",
+      "node_modules/bmp-js/**",
+      "node_modules/is-url/**",
       "node_modules/koffi/**",
       "node_modules/@koromix/**",
       "node_modules/onnxruntime-web/dist/**"

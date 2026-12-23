@@ -169,7 +169,7 @@
   const RE_VULN_ID = /\b(?:CVE|QVD|CNVD|CVD|DVB)-\d{4}-\d{3,8}\b|\b360V-\d{4}-\d{6,8}\b|\bGHSA(?:-[23456789cfghjmpqrvwx]{4}){3}\b/i;
 
   function detectVuln(text: string): boolean {
-    return RE_VULN_ID.test(text);
+    return text.includes('-') && RE_VULN_ID.test(text);
   }
 
   // ---------- ip 内网地址（仅三类高置信形态，裸公网 IP 不打，防版本号误报） ----------
@@ -178,6 +178,7 @@
   const RE_URL_HOST_IP = /https?:\/\/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/i;
 
   function detectIp(text: string): boolean {
+    if (!text.includes('.')) return false;
     return RE_PRIVATE_IP.test(text) || RE_IP_PORT.test(text) || RE_URL_HOST_IP.test(text);
   }
 
@@ -193,17 +194,14 @@
   }
 
   // ---------- hash 哈希/指纹/编码 ----------
-  // 性能三招之③：无上界贪婪 + \b 边界界定（单趟 O(n)）。
-  // 禁用 {32,64} 型有界量词：长 hex 串上逐位回溯是 64KB 冒烟超预算根因之一。
-  const RE_HEX_RUN = /\b[a-fA-F0-9]{32,}\b/;
+  // 只判断是否存在连续编码串，从每段起点检测即可，避免在每个字符上重新尝试。
   const RE_GUID = /\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/;
-  const RE_HEX_BYTES = /\b(?:[0-9a-fA-F]{2}[ \t]){7,}[0-9a-fA-F]{2}\b/;
-  // 无 lookaround、无上界：长 alnum run 一趟吃尽 O(n)；28 位下界的误报面由负例电池守住
-  const RE_B64 = /[A-Za-z0-9+\/]{28,}/;
+  const RE_HEX_BYTES = /\b[0-9a-fA-F]{2}[ \t][0-9a-fA-F]{2}[ \t](?:[0-9a-fA-F]{2}[ \t]){5,}[0-9a-fA-F]{2}\b/;
+  const RE_B64 = /(?:^|[^A-Za-z0-9+\/])[A-Za-z0-9+\/]{28}/;
 
   function detectHash(text: string): boolean {
-    // 顺序即性能：单趟贪婪的 HEX_RUN/B64 先跑（长文本 O(n) 短路），带回溯成本的 GUID 最后
-    return RE_HEX_RUN.test(text) || RE_B64.test(text) || RE_HEX_BYTES.test(text) || RE_GUID.test(text);
+    // 连续 32 位以上的十六进制串必然满足 RE_B64 的 28 位下限，无需再扫一遍。
+    return RE_B64.test(text) || RE_HEX_BYTES.test(text) || (text.includes('-') && RE_GUID.test(text));
   }
 
   // ---------- path 文件路径（盘符 / UNC / 受限顶层目录 POSIX） ----------
@@ -213,6 +211,7 @@
   const RE_POSIX_PATH = /(?:^|[\s"'(=<>])\/(?:usr|etc|var|opt|home|root|mnt|tmp|proc|srv|Users)(?:\/[\w.\-@+]{1,64}){1,12}/;
 
   function detectPath(text: string): boolean {
+    if (!text.includes('\\') && !text.includes('/')) return false;
     return RE_WIN_PATH.test(text) || RE_UNC_PATH.test(text) || RE_POSIX_PATH.test(text);
   }
 
@@ -270,17 +269,12 @@
   }
 
   function detectCmd(text: string): boolean {
-    const lines = text.split('\n').map(l => l.replace(/\r$/, ''));
-    let cli = 0, prompt = 0;
-    for (const l of lines) {
-      const r = classifyCliLine(l);
-      if (r === 'cli') cli++;
-      else if (r === 'prompt') prompt++;
+    // classifyCliLine 已 trim；两条命令或提示符的任意组合均命中。
+    if (!text.includes('\n')) return classifyCliLine(text) === 'cli';
+    let hits = 0;
+    for (const line of text.split('\n')) {
+      if (classifyCliLine(line) && ++hits === 2) return true;
     }
-    if (cli >= 2) return true;                       // 命令序列
-    if (cli >= 1 && lines.length === 1) return true; // 单行命令
-    if (cli >= 1 && prompt >= 1) return true;        // 提示符 + 命令
-    if (prompt >= 2) return true;                    // 纯提示符/交互记录
     return false;
   }
 
@@ -312,13 +306,14 @@
   }
 
   function detectStack(text: string): boolean {
-    const atFrames = countMatches(RE_AT_FRAME, text, 3);
-    const bangFrames = countMatches(RE_BANG_FRAME, text, 3);
-    const modOff = countMatches(RE_MODOFF_LINE, text, 3);
+    const atFrames = text.includes('at') ? countMatches(RE_AT_FRAME, text, 3) : 0;
+    const offset = text.includes('+0x');
+    const bangFrames = offset && text.includes('!') ? countMatches(RE_BANG_FRAME, text, 3) : 0;
+    const modOff = offset ? countMatches(RE_MODOFF_LINE, text, 3) : 0;
     const frames = atFrames + bangFrames + modOff;
-    const windbg = countMatches(RE_WINDBG_PROMPT, text, 3);
-    const logLevelLines = countMatches(RE_LOG_LINE, text, 3);
-    const logTimeLines = countMatches(RE_LOG_TIME, text, 3);
+    const windbg = text.includes('>') ? countMatches(RE_WINDBG_PROMPT, text, 3) : 0;
+    const logLevelLines = text.includes('-') ? countMatches(RE_LOG_LINE, text, 3) : 0;
+    const logTimeLines = logLevelLines ? countMatches(RE_LOG_TIME, text, 3) : 0;
     const hasException = RE_EXCEPTION_QUALIFIED.test(text) || RE_EXCEPTION_BARE.test(text);
 
     if (frames >= 2) return true;                    // ≥2 栈帧
@@ -339,10 +334,11 @@
   const RE_JSON_FRAGMENT = /"[^"\n]{1,64}"[ \t]*:[ \t]*(?:"[^"\n]*"|[\-0-9.{\[tfn])/g;
 
   function detectConfig(text: string): boolean {
-    if (RE_INI_SECTION.test(text)) return true;
-    if (countMatches(RE_JSON_FRAGMENT, text, 2) >= 2) return true;
+    if (text.includes('[') && RE_INI_SECTION.test(text)) return true;
+    if (!text.includes(':') && !text.includes('=')) return false;
+    if (text.includes('"') && countMatches(RE_JSON_FRAGMENT, text, 2) >= 2) return true;
     if (countMatches(RE_KV_LINE, text, 3) >= 3) return true;                    // INI/属性 k=v 行
-    if (countMatches(RE_YAML_KEY_EMPTY, text, 2) >= 2 && RE_INDENT_ANY.test(text)) return true; // YAML 键树
+    if (text.includes(':') && countMatches(RE_YAML_KEY_EMPTY, text, 2) >= 2 && RE_INDENT_ANY.test(text)) return true; // YAML 键树
     return false;
   }
 
@@ -452,11 +448,11 @@
   }
 
   function detectUuid(text: string): boolean {
-    return RE_UUID.test(text);
+    return text.includes('-') && RE_UUID.test(text);
   }
 
   function detectColor(text: string): boolean {
-    return RE_COLOR.test(text);
+    return (text.includes('#') || text.includes('(')) && RE_COLOR.test(text);
   }
 
   function detectUrlCred(text: string): boolean {
@@ -574,7 +570,9 @@
 
   /** snippet 识别（窄判定） */
   function detectSnippet(text: string): boolean {
-    const lines = text.split('\n').map(l => l.replace(/\r$/, ''));
+    // 单个 ASCII 标识符不可能同时满足任一结构规则或两项弱信号。
+    if (/^\w+$/.test(text)) return false;
+    const lines = text.split('\n'); // 各行判定均已容纳行末 CR
     const trimmed = text.trim();
 
     // S1 多行且 ≥2 行有前导缩进（≥2 空格或 tab）
@@ -794,13 +792,15 @@
     if (enabled.bankcard) {
       try { if (isBankCard(input)) add('bankcard'); } catch (err) { /* 单识别器隔离 */ }
     }
-    if (enabled.idcard) {
+    // 三类规则均要求至少三位连续数字，稀疏数字的长文只需一次预筛。
+    const hasDigits = /\d{3}/.test(input);
+    if (hasDigits && enabled.idcard) {
       try { if (detectIdCard(input)) add('idcard'); } catch (err) { /* 单识别器隔离 */ }
     }
-    if (enabled.tracking) {
+    if (hasDigits && enabled.tracking) {
       try { if (detectTracking(input)) add('tracking'); } catch (err) { /* 单识别器隔离 */ }
     }
-    if (enabled.phone) {
+    if (hasDigits && enabled.phone) {
       try { if (detectPhone(input)) add('phone'); } catch (err) { /* 单识别器隔离 */ }
     }
     if (enabled.uuid) {

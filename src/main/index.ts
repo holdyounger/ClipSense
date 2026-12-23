@@ -531,6 +531,7 @@ class ClipboardSpikeApp {
    *  close 拦截器据此区分「用户/系统关窗」与「退出应用」——前者改隐藏保活，
    *  后者放行销毁，避免托盘应用退出时被 close 拦截挂住。 */
   _isQuitting: boolean = false;
+  disposeQuickActions?: () => void;
   /** 前台窗口跟踪轮询（2026-12-01 四修·切窗场景）：面板常显时 tracked 原先只在
    *  唤出瞬间抓一次，用户切到别的程序后再双击仍粘旧目标。每 200ms 抓一次真实
    *  前台（非自身/非瞬态/可见），命中即刷新 tracked；面板自身被过滤不覆盖。 */
@@ -3197,6 +3198,50 @@ window.__clipSenseBarHover = function (on) {
   }
 
   setupIPC() {
+    const {registerActions}: typeof import('./quick-actions') = require('./quick-actions');
+    const panel = () => this.mainWindow as unknown as import('electron').BrowserWindow | null;
+    const bridge: typeof import('./quick-paste') = require('./quick-paste');
+    let pendingTarget: ReturnType<typeof bridge.captureTarget> = null;
+    const clearPending = () => {
+      bridge.releaseTarget(pendingTarget);
+      pendingTarget = null;
+    };
+    const rememberTarget = () => {
+      if (panel()?.isFocused()) return;
+      clearPending();
+      pendingTarget = bridge.captureTarget();
+    };
+    panel()?.on('show', rememberTarget);
+    panel()?.on('blur', clearPending);
+    panel()?.on('hide', clearPending);
+    const closeActions = registerActions({
+      window: panel,
+      history: () => this.monitor.getHistory(),
+      write: result => this.monitor.writeActionResult(result),
+      hold: active => this.edgeDetector?.setOverlayActive(active),
+      capture: () => {
+        rememberTarget();
+        const target = pendingTarget;
+        pendingTarget = null;
+        return {
+          release: () => bridge.releaseTarget(target),
+          paste: async write => {
+            if (!target) return false;
+            if (process.platform === 'darwin' && panel()?.isFocused()) {
+              panel()?.blur();
+              await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            return bridge.pasteTarget(target, write);
+          },
+        };
+      },
+    });
+    this.disposeQuickActions = () => {
+      clearPending();
+      closeActions();
+      const loaded = require.cache[require.resolve('./quick-media')];
+      if (loaded) loaded.exports.disposeMedia();
+    };
     // 渲染进程拉取历史
     ipcMain.handle('get-history', () => {
       // IPC 载荷瘦身（2026-10-22）：同 pushHistory——图片只送 thumbnail
@@ -3738,6 +3783,7 @@ window.__clipSenseBarHover = function (on) {
     // 从后台唤起场景的前台激活，focus() 聚焦渲染层视图。
     ipcMain.handle('focus-search', () => {
       if (!this.mainWindow || this.mainWindow.isDestroyed()) return false;
+      rememberTarget();
       // 双击粘贴回归修复（2026-09-11）：show/focus 抢焦前同步刷新粘贴目标。
       // 抢焦后前台变自身窗口，captureForeground 会被过滤，双击时只能回退 tracked；
       // 不在此刷新则搜索/点击交互后 tracked 陈旧或被清空 → 粘贴焦点留在面板。
@@ -5155,6 +5201,7 @@ app.on('activate', () => {
 app.on('before-quit', () => {
   // 2026-12-11：先置退出标志，close 拦截器据此放行销毁（否则托盘退出会被改隐藏挂住）
   spikeApp._isQuitting = true;
+  spikeApp.disposeQuickActions?.();
   globalShortcut.unregisterAll();
   if (spikeApp.triggerWindow && !spikeApp.triggerWindow.isDestroyed()) {
     spikeApp.triggerWindow.destroy();
